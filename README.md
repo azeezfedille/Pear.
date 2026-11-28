@@ -2,7 +2,7 @@
 
 **Your whole watch life in one native iOS app.**
 
-> **Also on desktop and Android.** Pear. has companion apps for desktop and Android, built in Kotlin with the same design language: Liquid Glass styling and the same focus on smooth, light performance. Find them in the [Kotlin repository](REPLACE_WITH_KOTLIN_REPO_URL).
+> **Also on desktop and Android.** Pear. has companion apps for desktop and Android, built in Kotlin with the same design language: Liquid Glass styling and the same focus on smooth, light performance. Find them in the [Kotlin repository](https://github.com/azeezfedille/Pear-Kotlin).
 
 Pear. brings your library, your watch history, your Stremio add-ons, your Jellyfin and Plex servers and an optional peer-to-peer engine into a single app. It plays everything in a hardware-accelerated native player, wrapped in an iOS 26 Liquid Glass interface that goes easy on your battery.
 

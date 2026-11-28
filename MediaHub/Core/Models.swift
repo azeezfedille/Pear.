@@ -42,6 +42,16 @@ struct AddonManifest: Decodable, Sendable, Hashable {
         struct Extra: Decodable, Sendable, Hashable {
             let name: String
             let isRequired: Bool?
+            /// The values a `genre` extra offers (the filter chips on the Live page). Empty / nil when it lists none.
+            let options: [String]?
+            private enum CodingKeys: String, CodingKey { case name, isRequired, options }
+            // Tolerant like the rest of the add-on models: an odd `options` or `isRequired` never fails the manifest.
+            init(from decoder: Decoder) throws {
+                let c = try decoder.container(keyedBy: CodingKeys.self)
+                name = try c.decode(String.self, forKey: .name)
+                isRequired = try? c.decodeIfPresent(Bool.self, forKey: .isRequired)
+                options = try? c.decodeIfPresent([String].self, forKey: .options)
+            }
         }
         var supportedExtras: Set<String> {
             Set((extra ?? []).map(\.name) + (extraSupported ?? []) + (extraRequired ?? []))
@@ -79,7 +89,8 @@ struct Addon: Identifiable, Sendable, Hashable {
     let manifest: AddonManifest
     var id: String { manifestURL.absoluteString }
     var baseURL: URL { manifestURL.deletingLastPathComponent() }
-    var homeCatalogs: [AddonManifest.CatalogDef] { (manifest.catalogs ?? []).filter(\.isBrowsable) }
+    /// Live TV and sports catalogues are left out: they have their own page (see `LiveView`), not a poster row.
+    var homeCatalogs: [AddonManifest.CatalogDef] { (manifest.catalogs ?? []).filter { $0.isBrowsable && !$0.isLive } }
 
     /// AIOMetadata (github.com/cedya77/aiometadata) is recognised by name: its manifest id, name, description or the
     /// host it is served from says so ("AIOMetadata", "aio-metadata"...). Only the host is looked at, never the path,

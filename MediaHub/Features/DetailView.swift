@@ -1,5 +1,6 @@
 import SwiftUI
 import SafariServices
+import UIKit
 
 private struct SeasonChip: Identifiable {
     let id: Int          // season number
@@ -28,7 +29,13 @@ struct DetailView: View {
     @Environment(ThemeStore.self) private var theme
     @Environment(DownloadManager.self) private var downloads
     @Environment(ContentPrefs.self) private var contentPrefs
+    @Environment(ShellNav.self) private var shellNav
     @Environment(\.wideLayout) private var wide
+    @Environment(\.sidebarInset) private var sidebarInset
+    @Environment(\.pageActive) private var pageActive
+    @Environment(\.dismiss) private var dismiss
+    @State private var detailFold = FeedCollapse()
+    @State private var tint: Color?
     @State private var imdbID: String?
     @State private var onWatchlist = false
     @State private var ratings: [MDBListClient.Rating] = []
@@ -38,6 +45,8 @@ struct DetailView: View {
     @State private var streams: [(Addon, [StreamItem])] = []
     @State private var loadingStreams = false
     @State private var showSources = false
+    /// Identifies this page while its wide source picker is in the shell, so other pages can't close it.
+    @State private var pickerOwner = UUID()
     /// Set while the sources sheet is open to choose a download source: tapping a row enqueues it instead of playing.
     @State private var downloadTarget: DownloadTarget?
     private struct DownloadTarget { let season: Int?; let episode: Int?; let ep: EpisodeItem? }
@@ -58,6 +67,8 @@ struct DetailView: View {
     @State private var openTrailer: TMDBClient.Video?
 
     private var isSeries: Bool { item.type == "series" }
+
+    private var episodeCardScale: CGFloat { wide ? EpisodeCard<EmptyView>.wideScale : 1 }
 
     /// Height of the collapsing hero (artwork + title block), roughly 60% of a phone screen like the Apple TV app.
     private static let heroHeight: CGFloat = 500
@@ -108,11 +119,27 @@ struct DetailView: View {
         }
         .ignoresSafeArea(edges: .top)
         .toolbarTitleDisplayMode(.inline)
-        .sheet(isPresented: $showSources, onDismiss: { downloadTarget = nil; startPendingPlayback() }) { sourceSheet }
+        .backShortcuts()
+        .sheet(isPresented: Binding(get: { showSources && !wide }, set: { showSources = $0 }),
+               onDismiss: { downloadTarget = nil; startPendingPlayback() }) { sourceSheet }
         // Presented from the page itself (not from inside the sources sheet): the sheet closes first,
         // then the player opens. This keeps dismissing the player reliable.
         .fullScreenCover(item: $playRequest) { r in
             PlayerScreen(request: r, provider: makeProvider(), onClose: { playRequest = nil })
+        }
+        // The wide picker is drawn by the shell so it covers the sidebar; closing it runs the sheet's old onDismiss.
+        .onChange(of: showSources, initial: true) { _, show in
+            if !show && wide { downloadTarget = nil; startPendingPlayback() }
+            syncWidePicker()
+        }
+        .onChange(of: wide) { _, _ in syncWidePicker() }
+        .onChange(of: widePickerKey) { _, _ in refreshWidePicker() }
+        .onDisappear {
+            let host = SourcePickerHost.shared
+            if host.owner == pickerOwner {
+                host.isPresented = false
+                host.owner = nil
+            }
         }
         .task {
             // Native metadata + suggestions (no-ops without a TMDB key).
@@ -178,49 +205,148 @@ struct DetailView: View {
     /// Sidebar layout: poster, title, facts, buttons and synopsis big on the left; seasons, episodes, trailers,
     /// similar titles and the details list on the right. Drag the right side left to cover the poster.
     private var wideBody: some View {
-        CollapsingSplit {
-            widePoster
-        } pane: { ctx in
-            PaneScroll(ctx: ctx) {
-                VStack(alignment: .leading, spacing: 16) {
-                    if isSeries { seasonSection }
-                    if !trailers.isEmpty { trailersSection }
-                    if !similar.isEmpty {
-                        CatalogRowView(row: CatalogRow(id: "similar-\(item.id)", title: "More like this", items: similar))
-                            .padding(.top, 8)
+        GeometryReader { geo in
+            let topInset: CGFloat = max(geo.safeAreaInsets.top, 24)
+            CollapsingSplit(heroMaxWidth: 440, collapseDistance: 300, heroButtonLeadingExtra: 64) {
+                widePoster
+            } pane: { ctx in
+                PaneScroll(ctx: ctx) {
+                    VStack(alignment: .leading, spacing: 28) {
+                        if isSeries { seasonSection }
+                        if !trailers.isEmpty { trailersSection }
+                        if !similar.isEmpty {
+                            CatalogRowView(row: CatalogRow(id: "similar-\(item.id)", title: "More like this", items: similar))
+                        }
+                        detailsSection
                     }
-                    detailsSection
+                    .padding(.top, 6)
+                    .padding(.leading, 24)
+                    .padding(.trailing, 24)
+                    .padding(.bottom, 24)
                 }
-                .padding(.leading, 8)
+            }
+            .environment(\.feedCollapse, detailFold)
+            .sidebarBleed()
+            .background(alignment: .topLeading) {
+                GeometryReader { washGeo in
+                    DetailWash(color: tint ?? theme.accent, height: min(washGeo.size.height, 1100))
+                }
+                .animation(.easeInOut(duration: 1.8), value: tintKey)
+                .allowsHitTesting(false)
+            }
+            .background {
+                InteractivePopEnabler()
+                    .frame(width: 0, height: 0)
+                    .allowsHitTesting(false)
+            }
+            .overlay(alignment: .topLeading) {
+                backButton
+                    .padding(.leading, 16 + sidebarInset)
+                    .padding(.top, topInset + 16)
+            }
+            .zIndex(10)
+            .ignoresSafeArea(.container, edges: .bottom)
+            .navigationBarBackButtonHidden(true)
+            .toolbar(.hidden, for: .navigationBar)
+            .task(id: posterURL) { await updateTint() }
+            .onAppear {
+                detailFold.expand()
+                if pageActive { shellNav.activeFold = detailFold }
+            }
+            .onDisappear {
+                if shellNav.activeFold === detailFold { shellNav.activeFold = nil }
+            }
+            .onChange(of: pageActive, initial: true) { _, active in
+                if active {
+                    shellNav.activeFold = detailFold
+                } else if shellNav.activeFold === detailFold {
+                    shellNav.activeFold = nil
+                }
             }
         }
-        .ignoresSafeArea(.container, edges: .bottom)
+    }
+
+    /// Pops this page the way Escape does (see `BackShortcuts`), so touch, mouse and keyboard take one path.
+    /// `dismiss()` pops a pushed page; `NavigationStack(path:)` writes that back into `ShellNav`'s paths.
+    private func goBack() { dismiss() }
+
+    private var backButton: some View {
+        Button { goBack() } label: {
+            Image(systemName: "chevron.left")
+                .font(.system(size: 16, weight: .bold))
+                .foregroundStyle(.white)
+                .frame(width: 38, height: 38)
+                .contentShape(Circle())
+                .pearGlass(in: .circle, interactive: true)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Back")
     }
 
     private var widePoster: some View {
         GeometryReader { geo in
-            let compact = geo.size.height < 560
+            let compact: Bool = geo.size.height < 560
+            let width: CGFloat = geo.size.width
+            let height: CGFloat = geo.size.height
             ZStack(alignment: .bottomLeading) {
-                RotatingArtwork(item: item, kind: .poster, size: 1000)
-                    .frame(width: geo.size.width, height: geo.size.height)
-                    .clipped()
-                LinearGradient(stops: [.init(color: .clear, location: 0.2),
-                                       .init(color: .black.opacity(0.6), location: 0.55),
-                                       .init(color: .black.opacity(0.92), location: 1)],
-                               startPoint: .top, endPoint: .bottom)
-                VStack(alignment: .leading, spacing: compact ? 9 : 14) {
-                    TitleArt(item: item, maxWidth: 300, maxHeight: compact ? 58 : 100, font: .largeTitle.bold())
+                ZStack(alignment: .bottom) {
+                    RotatingArtwork(item: item, kind: .poster, size: 1000)
+                        .frame(width: width, height: height)
+                        .clipped()
+                    posterScrim
+                }
+                .frame(width: width, height: height)
+                .clipped()
+                .mask { posterRightFade }
+                .mask { posterBottomFade }
+                VStack(alignment: .leading, spacing: 12) {
+                    TitleArt(item: item, maxWidth: 300, maxHeight: compact ? 58 : 100, font: .archivo(.largeTitle, weight: .bold))
                     if !metaLine.isEmpty || networkText != nil { metaRow }
                     if !allRatings.isEmpty { ratingsRow }
-                    header
+                    actionBar
+                    if !isSeries, let imdb = imdbID,
+                       let rec = downloads.record(imdb: imdb, season: nil, episode: nil) {
+                        downloadStatus(rec)
+                    }
+                    synopsis
                 }
                 .foregroundStyle(.white)
-                .scrollDisabled(true)       // the ratings strip must not swallow the drag that collapses the poster
-                .padding(.horizontal, 22)
-                .padding(.bottom, max(geo.safeAreaInsets.bottom, 0) + (compact ? 18 : 30))
+                .padding(.leading, 30 + sidebarInset)
+                .padding(.trailing, 60)
+                .padding(.bottom, 40)
             }
-            .frame(width: geo.size.width, height: geo.size.height)
+            .frame(width: width, height: height)
         }
+    }
+
+    private var posterRightFade: LinearGradient {
+        LinearGradient(stops: [.init(color: .black, location: 0),
+                               .init(color: .black, location: 0.5),
+                               .init(color: .clear, location: 1)],
+                       startPoint: .leading, endPoint: .trailing)
+    }
+
+    private var posterBottomFade: LinearGradient {
+        LinearGradient.easedFade(start: 0.42, from: 1, to: 0)
+    }
+
+    private var posterScrim: LinearGradient {
+        LinearGradient(stops: [.init(color: .clear, location: 0.5),
+                               .init(color: .black.opacity(0.7), location: 1)],
+                       startPoint: .top, endPoint: .bottom)
+    }
+
+    private var posterURL: URL? {
+        ArtworkRotation.shared.poster(for: item, longestEdgePixels: 1000).url
+    }
+
+    /// Animates the wash colour change. `Color` is not a stable animation identity across resolutions, so use its text form.
+    private var tintKey: String { String(describing: tint ?? theme.accent) }
+
+    @MainActor private func updateTint() async {
+        guard let url = posterURL,
+              let c = await ImagePipeline.shared.averageColor(for: url), !Task.isCancelled else { return }
+        tint = Color(uiColor: c)
     }
 
     // MARK: Header
@@ -228,7 +354,7 @@ struct DetailView: View {
     /// Title, facts and ratings: anchored to the bottom of the parallax hero, over the fade into the page.
     private var heroInfo: some View {
         VStack(alignment: .leading, spacing: 10) {
-            TitleArt(item: item, maxWidth: 280, maxHeight: 100, font: .largeTitle.bold())
+            TitleArt(item: item, maxWidth: 280, maxHeight: 100, font: .archivo(.largeTitle, weight: .bold))
             if !metaLine.isEmpty || networkText != nil { metaRow }
             if !allRatings.isEmpty { ratingsRow }
         }
@@ -251,7 +377,7 @@ struct DetailView: View {
     private var synopsis: some View {
         VStack(alignment: .leading, spacing: 8) {
             if let t = details?.tagline, !t.isEmpty {
-                Text(t).font(.footnote.italic()).foregroundStyle(.tertiary)
+                Text(t).font(.archivo(.footnote, italic: true)).foregroundStyle(.tertiary)
             }
             if let d = descriptionText { ExpandableText(text: d, lines: 2) }
         }
@@ -264,7 +390,7 @@ struct DetailView: View {
         return Group {
             if let n = networkText { Text("\(lead)\(Image(systemName: icon)) \(n)") } else { Text(metaLine) }
         }
-        .font(.subheadline).foregroundStyle(.secondary).lineLimit(2)
+        .font(.archivo(.subheadline)).foregroundStyle(.secondary).lineLimit(2)
     }
 
     private var descriptionText: String? {
@@ -278,7 +404,7 @@ struct DetailView: View {
         HStack(spacing: 10) {
             Button { showSources = true } label: {
                 Label(isSeries ? "Play S\(season):E\(episode)" : "Play", systemImage: "play.fill")
-                    .font(.headline).frame(maxWidth: .infinity)
+                    .font(.archivo(.headline)).frame(maxWidth: .infinity)
                     .foregroundStyle(theme.onAccent)
             }
             .buttonStyle(.glassProminent).controlSize(.large)
@@ -355,6 +481,7 @@ struct DetailView: View {
             HStack(spacing: 16) {
                 ForEach(allRatings) { RatingBadge(rating: $0, flat: true) }
             }
+            .pointerDragScroll()
         }
         .scrollIndicators(.hidden)
     }
@@ -390,7 +517,7 @@ struct DetailView: View {
     private var seasonSection: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Text("Seasons").font(.title3.bold())
+                Text("Seasons").font(.archivo(.title3, weight: .bold))
                 Spacer()
                 if seasonChips.contains(where: { $0.poster != nil }) {
                     Button { withAnimation(.snappy) { seasonsExpanded.toggle() } } label: {
@@ -398,7 +525,7 @@ struct DetailView: View {
                             Text("Artwork")
                             Image(systemName: "chevron.down").rotationEffect(.degrees(seasonsExpanded ? 180 : 0))
                         }
-                        .font(.subheadline)
+                        .font(.archivo(.subheadline))
                     }
                 }
             }
@@ -423,11 +550,13 @@ struct DetailView: View {
                 HStack(spacing: 8) {
                     ForEach(seasonChips) { c in
                         Button { select(season: c.id) } label: {
-                            Text(c.title).font(.subheadline.weight(.semibold))
+                            Text(c.title).font(.archivo(.subheadline, weight: .semibold))
                                 .padding(.horizontal, 16).padding(.vertical, 9)
                                 .foregroundStyle(c.id == season ? theme.onAccent : Color.primary)
                                 .glassEffect(c.id == season ? .regular.tint(theme.accent).interactive() : .regular.interactive(),
                                              in: .capsule)
+                                .contentShape(Capsule())
+                                .hoverEffect(.highlight)
                         }
                         .buttonStyle(.plain)
                         // Long tap: mark the whole season as watched (or unmark it).
@@ -436,8 +565,10 @@ struct DetailView: View {
                 }
             }
             .padding(.horizontal, 20)
+            .pointerDragScroll()
         }
         .scrollIndicators(.hidden)
+        .reportsRowDrag(id: "detail-season-pills")
     }
 
     /// The show's watched marker sits on its last-watched episode; a season counts when that episode is inside it.
@@ -488,8 +619,8 @@ struct DetailView: View {
                                     }
                                 }
                                 .selectionRing(c.id == season, radius: 8, width: 1)
-                            Text(c.title).font(.caption.weight(.medium)).lineLimit(1)
-                            if let n = c.count { Text("\(n) episodes").font(.caption2).foregroundStyle(.secondary) }
+                            Text(c.title).font(.archivo(.caption, weight: .medium)).lineLimit(1)
+                            if let n = c.count { Text("\(n) episodes").font(.archivo(.caption2)).foregroundStyle(.secondary) }
                         }
                         .frame(width: 84, alignment: .leading)
                     }
@@ -499,8 +630,10 @@ struct DetailView: View {
                 }
             }
             .padding(.horizontal, 20)
+            .pointerDragScroll()
         }
         .scrollIndicators(.hidden)
+        .reportsRowDrag(id: "detail-season-posters")
     }
 
     private var episodeCarousel: some View {
@@ -509,17 +642,20 @@ struct DetailView: View {
                 ScrollView(.horizontal) {
                     LazyHStack(spacing: 12) {
                         if loadingEpisodes && episodes.isEmpty {
-                            ProgressView().frame(width: EpisodeCard<EmptyView>.width, height: EpisodeCard<EmptyView>.height)
+                            ProgressView().frame(width: EpisodeCard<EmptyView>.baseWidth * episodeCardScale,
+                                                 height: EpisodeCard<EmptyView>.baseHeight * episodeCardScale)
                         }
                         ForEach(episodes) { episodeCard($0).id($0.id) }
                     }
                     .scrollTargetLayout()
+                    .pointerDragScroll()
                 }
                 .contentMargins(.horizontal, 20, for: .scrollContent)
                 .scrollTargetBehavior(.viewAligned)
                 .scrollIndicators(.hidden)
                 // A fresh strip per season, so switching seasons starts at the first episode instead of keeping the old offset.
                 .id(season)
+                .reportsRowDrag(id: AnyHashable("detail-episodes-\(season)"))
                 .onChange(of: episodes.count) { _, _ in
                     if episode > 1 { proxy.scrollTo(episode, anchor: .center) }
                 }
@@ -664,7 +800,7 @@ struct DetailView: View {
             Label(text, systemImage: symbol)
             if r.state == .downloading { DownloadSpeedText(id: r.id, prefix: " · ") }
         }
-        .font(.footnote.weight(.medium))
+        .font(.archivo(.footnote, weight: .medium))
         .foregroundStyle(r.state == .done ? theme.accent : Color.secondary)
     }
 
@@ -672,16 +808,18 @@ struct DetailView: View {
 
     private var trailersSection: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Trailers & Extras").font(.title3.bold()).padding(.horizontal, 20)
+            Text("Trailers & Extras").font(.archivo(.title3, weight: .bold)).padding(.horizontal, 20)
             ScrollView(.horizontal) {
                 LazyHStack(spacing: 12) {
                     ForEach(trailers) { v in TrailerCard(video: v) { openTrailer = v } }
                 }
                 .scrollTargetLayout()
+                .pointerDragScroll()
             }
             .contentMargins(.horizontal, 20, for: .scrollContent)
             .scrollTargetBehavior(.viewAligned)
             .scrollIndicators(.hidden)
+            .reportsRowDrag(id: "detail-trailers")
         }
         .fullScreenCover(item: $openTrailer) { v in
             if let u = v.watchURL { SafariView(url: u).ignoresSafeArea() }
@@ -737,11 +875,11 @@ struct DetailView: View {
         let rows = detailRows
         if !rows.isEmpty {
             VStack(alignment: .leading, spacing: 0) {
-                Text(isSeries ? "About the show" : "About the movie").font(.title3.bold()).padding(.bottom, 8)
+                Text(isSeries ? "About the show" : "About the movie").font(.archivo(.title3, weight: .bold)).padding(.bottom, 8)
                 ForEach(rows, id: \.0) { row in
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(row.0).font(.caption).foregroundStyle(.secondary)
-                        Text(row.1).font(.subheadline)
+                        Text(row.0).font(.archivo(.caption)).foregroundStyle(.secondary)
+                        Text(row.1).font(.archivo(.subheadline))
                     }
                     .frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 8)
                     Divider()
@@ -815,28 +953,31 @@ struct DetailView: View {
     }
 
     private func row(_ addon: Addon, _ s: StreamItem, isPinned: Bool) -> some View {
-        Button {
-            if let t = downloadTarget {
-                queueDownload(season: t.season, episode: t.episode, ep: t.ep, addon: addon, stream: s)
-                showSources = false
-            } else { play(addon, s) }
-        } label: {
-            HStack {
-                VStack(alignment: .leading) {
-                    Text(s.name ?? s.title ?? "Stream").font(.headline)
-                    if let t = s.description ?? s.title { Text(t).font(.caption).foregroundStyle(.secondary) }
+        // The menus sit on this container around the Button, as on the Downloads rows, not on the Button itself.
+        HStack {
+            Button {
+                if let t = downloadTarget {
+                    queueDownload(season: t.season, episode: t.episode, ep: t.ep, addon: addon, stream: s)
+                    showSources = false
+                } else { play(addon, s) }
+            } label: {
+                HStack {
+                    VStack(alignment: .leading) {
+                        Text(s.name ?? s.title ?? "Stream").font(.archivo(.headline))
+                        if let t = s.description ?? s.title { Text(t).font(.archivo(.caption)).foregroundStyle(.secondary) }
+                    }
+                    Spacer()
+                    if s.p2pOff {
+                        Label("P2P off", systemImage: "antenna.radiowaves.left.and.right.slash")
+                            .font(.archivo(.caption)).foregroundStyle(.secondary)
+                    } else if s.isTorrent {
+                        Image(systemName: s.p2pLocked ? "lock.fill" : "antenna.radiowaves.left.and.right").foregroundStyle(.secondary)
+                    }
+                    if isPinned { Image(systemName: "pin.fill").foregroundStyle(.tint) }
                 }
-                Spacer()
-                if s.p2pOff {
-                    Label("P2P off", systemImage: "antenna.radiowaves.left.and.right.slash")
-                        .font(.caption).foregroundStyle(.secondary)
-                } else if s.isTorrent {
-                    Image(systemName: s.p2pLocked ? "lock.fill" : "antenna.radiowaves.left.and.right").foregroundStyle(.secondary)
-                }
-                if isPinned { Image(systemName: "pin.fill").foregroundStyle(.tint) }
             }
+            .disabled(downloadTarget != nil ? !s.isDownloadable : !s.isPlayable)
         }
-        .disabled(downloadTarget != nil ? !s.isDownloadable : !s.isPlayable)
         .contextMenu {
             if downloadTarget != nil {
                 EmptyView()
@@ -884,7 +1025,7 @@ struct DetailView: View {
                 if loadingStreams && !streams.isEmpty {
                     HStack(spacing: 8) {
                         ProgressView().controlSize(.small)
-                        Text("Checking more add-ons…").font(.footnote).foregroundStyle(.secondary)
+                        Text("Checking more add-ons…").font(.archivo(.footnote)).foregroundStyle(.secondary)
                     }
                     .frame(maxWidth: .infinity).padding(.vertical, 8)
                     .background(.bar)
@@ -909,4 +1050,276 @@ struct DetailView: View {
         }
         .presentationDetents([.medium, .large])
     }
+
+    // MARK: Wide source picker
+
+    /// Changes whenever the wide picker needs rebuilding: opening it, streams arriving, the filter or its mode.
+    private var widePickerKey: String {
+        let pin = pinned
+        return [
+            item.id, "\(wide)", "\(showSources)", "\(streams.count)",
+            "\(streams.reduce(0) { $0 + $1.1.count })", "\(loadingStreams)",
+            sourceFilter ?? "", "\(downloadTarget != nil)", "\(season)", "\(episode)",
+            "\(episodes.count)", "\(ratings.count)", "\(details != nil)",
+            details?.voteAverage.map { String($0) } ?? "", logoURL?.absoluteString ?? "",
+            imdbID ?? "", pin?.addon.id ?? "", pin?.stream.id ?? ""
+        ].joined(separator: "|")
+    }
+
+    private func syncWidePicker() {
+        let host = SourcePickerHost.shared
+        if wide && showSources {
+            withAnimation(.easeOut(duration: 0.2)) {
+                host.owner = pickerOwner
+                host.content = AnyView(wideSourcePicker)
+                host.isPresented = true
+            }
+        } else if host.owner == nil || host.owner == pickerOwner {
+            withAnimation(.easeOut(duration: 0.18)) {
+                host.isPresented = false
+                host.owner = nil
+            }
+        }
+    }
+
+    private func refreshWidePicker() {
+        let host = SourcePickerHost.shared
+        guard host.isPresented, host.owner == pickerOwner, wide, showSources else { return }
+        host.content = AnyView(wideSourcePicker)
+    }
+
+    private var wideSourcePicker: some View {
+        GeometryReader { geo in
+            let panelWidth = min(geo.size.width * 0.86, 1280)
+            let panelHeight = min(geo.size.height * 0.86, 800)
+            let sourcesWidth = max((panelWidth - 1) / 3, 0)
+            ZStack {
+                Color.black.opacity(0.42)
+                    .ignoresSafeArea()
+                    .contentShape(Rectangle())
+                    .onTapGesture { showSources = false }
+                HStack(spacing: 0) {
+                    wideSourceInfoPane
+                        .frame(width: max(panelWidth - 1 - sourcesWidth, 0))
+                    Rectangle()
+                        .fill(SidebarMetrics.hairline)
+                        .frame(width: 1)
+                    wideSourceListPane
+                        .frame(width: sourcesWidth)
+                }
+                .frame(width: panelWidth, height: panelHeight)
+                .background {
+                    Color.clear.pearGlass(in: RoundedRectangle(cornerRadius: 28, style: .continuous))
+                }
+                .clipShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 28, style: .continuous)
+                        .strokeBorder(.white.opacity(0.12), lineWidth: 0.5)
+                }
+                .shadow(color: .black.opacity(0.35), radius: 40, y: 18)
+                .contentShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+
+    private var wideSourceInfoPane: some View {
+        let episodeInfo = isSeries ? episodes.first(where: { $0.id == episode }) : nil
+        let image = episodeInfo?.image ?? item.backdropURL ?? item.posterURL
+        return ZStack(alignment: .bottomLeading) {
+            RemoteImage(url: image, size: 1000)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .clipped()
+                .mask { wideImageRightFade }
+                .mask { wideImageBottomFade }
+            LinearGradient(stops: [.init(color: .clear, location: 0),
+                                   .init(color: .clear, location: 0.18),
+                                   .init(color: .black.opacity(0.70), location: 0.55),
+                                   .init(color: .black.opacity(0.95), location: 0.80),
+                                   .init(color: .black, location: 1)],
+                           startPoint: .top, endPoint: .bottom)
+                .allowsHitTesting(false)
+            VStack(alignment: .leading, spacing: 12) {
+                TitleArt(item: item, maxWidth: 420, maxHeight: 64, font: .archivo(.largeTitle, weight: .bold))
+                Text(wideSourceKicker)
+                    .font(.archivo(.caption2, weight: .bold))
+                    .foregroundStyle(.tertiary)
+                    .lineLimit(1)
+                if let name = wideSourceEpisodeName {
+                    Text(name)
+                        .font(.archivo(.title3, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                if !allRatings.isEmpty { ratingsRow }
+                if let text = descriptionText {
+                    Text(text)
+                        .font(.archivo(.subheadline))
+                        .lineLimit(4)
+                }
+                if !wideSourceFacts.isEmpty {
+                    Text(wideSourceFacts)
+                        .font(.archivo(.footnote))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+            }
+            .foregroundStyle(.white)
+            .padding(28)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .clipped()
+    }
+
+    private var wideImageRightFade: LinearGradient {
+        LinearGradient(stops: [.init(color: .black, location: 0),
+                               .init(color: .black, location: 0.45),
+                               .init(color: .clear, location: 0.92)],
+                       startPoint: .leading, endPoint: .trailing)
+    }
+
+    private var wideImageBottomFade: LinearGradient {
+        LinearGradient(stops: [.init(color: .black, location: 0),
+                               .init(color: .black, location: 0.25),
+                               .init(color: .clear, location: 0.70)],
+                       startPoint: .top, endPoint: .bottom)
+    }
+
+    private var wideSourceKicker: String {
+        isSeries ? "\(item.typeLabel.uppercased()) · S\(season) · E\(episode)" : item.typeLabel.uppercased()
+    }
+
+    private var wideSourceEpisodeName: String? {
+        guard isSeries else { return nil }
+        let name = episodes.first(where: { $0.id == episode })?.name
+        return name?.isEmpty == false ? name : "Episode \(episode)"
+    }
+
+    private var wideSourceFacts: String {
+        var parts: [String] = []
+        if isSeries, let ep = episodes.first(where: { $0.id == episode }) {
+            if let r = ep.runtime { parts.append("\(r) min") }
+            if let d = prettyDate(ep.airDate) { parts.append(d) }
+        } else if !isSeries {
+            if let m = details?.minutes { parts.append("\(m) min") }
+            if let d = prettyDate(details?.releaseDate) { parts.append(d) }
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    private var wideSourceListPane: some View {
+        let pin = pinned
+        let visible = SourceFilter.apply(streams, sourceFilter)
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .top, spacing: 10) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(downloadTarget != nil ? "Download from…" : "Sources")
+                        .font(.archivo(.title3, weight: .bold))
+                    Text("\(streams.reduce(0) { $0 + $1.1.count }) found")
+                        .font(.archivo(.caption)).foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 0)
+                if streams.count > 1 {
+                    AddonFilterMenu(groups: streams, selection: $sourceFilter)
+                }
+                Button { showSources = false } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 13, weight: .bold))
+                        .frame(width: 30, height: 30)
+                        .pearGlass(in: .circle, interactive: true)
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Close")
+            }
+            if loadingStreams && !streams.isEmpty {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text("Checking more add-ons…").font(.archivo(.footnote)).foregroundStyle(.secondary)
+                }
+                .transition(.opacity)
+            }
+            List {
+                if let p = pin, sourceFilter == nil || sourceFilter == p.addon.id {
+                    Section("Pinned · \(p.addon.manifest.name)") {
+                        row(p.addon, p.stream, isPinned: true).listRowBackground(Color.clear)
+                    }
+                }
+                ForEach(visible, id: \.0.id) { addon, items in
+                    Section {
+                        ForEach(items.filter { $0.id != pin?.stream.id }) {
+                            row(addon, $0, isPinned: false).listRowBackground(Color.clear)
+                        }
+                    } header: { Text(addon.manifest.name) } footer: {
+                        VStack(alignment: .leading, spacing: 4) {
+                            if addon.id == visible.first?.0.id { Text("Swipe a source to pin it to the top for this show.") }
+                            if items.contains(where: \.p2pOff) {
+                                Text("P2P is off, so torrent sources can't be played. Turn it on in Settings → Peer-to-peer.")
+                            }
+                        }
+                    }
+                }
+            }
+            .listStyle(.plain)
+            .scrollContentBackground(.hidden)
+            .animation(.easeOut(duration: 0.2), value: loadingStreams)
+            .overlay {
+                if loadingStreams && streams.isEmpty { ProgressView() }
+                else if !loadingStreams && streams.isEmpty {
+                    VStack(spacing: 8) {
+                        Image(systemName: "play.slash").font(.title2).foregroundStyle(.secondary)
+                        Text("No sources").font(.archivo(.headline))
+                        Text("Add a stream add-on or connect a media server in Settings.")
+                            .font(.archivo(.footnote)).foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                    }
+                    .padding()
+                }
+            }
+        }
+        .padding(22)
+    }
+}
+
+private struct DetailWash: View {
+    let color: Color
+    let height: CGFloat
+
+    var body: some View {
+        let band: LinearGradient = LinearGradient(stops: [.init(color: color.opacity(0.70), location: 0),
+                                                          .init(color: color.opacity(0.25), location: 0.5),
+                                                          .init(color: .clear, location: 1)],
+                                                  startPoint: .top, endPoint: .bottom)
+        let glow: LinearGradient = LinearGradient(colors: [color.opacity(0.35), .clear],
+                                                  startPoint: .leading, endPoint: .trailing)
+        return ZStack(alignment: .topLeading) {
+            band.frame(maxWidth: .infinity).frame(height: height)
+            glow.frame(width: 900, height: height)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .allowsHitTesting(false)
+    }
+}
+
+private struct InteractivePopEnabler: UIViewControllerRepresentable {
+    final class Controller: UIViewController {
+        override func didMove(toParent parent: UIViewController?) {
+            super.didMove(toParent: parent)
+            enablePop()
+        }
+
+        override func viewDidAppear(_ animated: Bool) {
+            super.viewDidAppear(animated)
+            enablePop()
+        }
+
+        private func enablePop() {
+            navigationController?.interactivePopGestureRecognizer?.isEnabled = true
+            navigationController?.interactivePopGestureRecognizer?.delegate = nil
+        }
+    }
+
+    func makeUIViewController(context: Context) -> Controller { Controller() }
+    func updateUIViewController(_ uiViewController: Controller, context: Context) {}
 }

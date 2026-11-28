@@ -13,6 +13,7 @@ struct LibraryView: View {
     @Environment(WatchHistory.self) private var history
     @Environment(ProfileStore.self) private var profiles
     @Environment(ThemeStore.self) private var theme
+    @Environment(ShellNav.self) private var shellNav
     /// Which section the chips show: "all" or a section id.
     @State private var filter = "all"
     /// Comma-separated ids of the collapsed sections; remembered between launches.
@@ -79,7 +80,11 @@ struct LibraryView: View {
     }
 
     private var subtitle: String {
-        prefs.usesSimkl(simkl) ? "Synced with Simkl" : "\(simkl.name(for: profiles.active)) · On this device"
+        switch prefs.source(simkl) {
+        case .simkl: return "Synced with Simkl"
+        case .pair: return "Synced with Pear.pair"
+        case .local: return "\(simkl.name(for: profiles.active)) · On this device"
+        }
     }
 
     // MARK: View
@@ -88,7 +93,7 @@ struct LibraryView: View {
         let secs = sections
         let active = secs.contains { $0.id == filter } ? filter : "all"
         let shown = active == "all" ? secs : secs.filter { $0.id == active }
-        NavigationStack {
+        NavigationStack(path: shellNav.binding(for: .library)) {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
                     if secs.count > 1 { chips(secs, active: active) }
@@ -111,6 +116,7 @@ struct LibraryView: View {
                 .animation(.snappy(duration: 0.3), value: active)
             }
             .scrollIndicators(.hidden)
+            .collapsesSidebarOnScroll()
             .overlay {
                 if secs.isEmpty {
                     if prefs.usesSimkl(simkl) {
@@ -124,14 +130,13 @@ struct LibraryView: View {
                 }
             }
             .refreshable {
-                if prefs.autoSync && simkl.isConnected {
+                if prefs.autoSync && simkl.isConnected && prefs.source(simkl) != .pair {
                     await prefs.sync(simkl: simkl, library: local, history: history, force: true)
                 } else if prefs.usesSimkl(simkl) {
                     await simkl.sync(force: true)
                 }
             }
-            .navigationDestination(for: MetaPreview.self) { DetailView(item: $0) }
-            .navigationDestination(for: CatalogRow.self) { CatalogGridView(row: $0) }
+            .shellDestinations()
             .navigationTitle("Library")
             .navigationSubtitle(subtitle)
             .navigationBarTitleDisplayMode(.large)
@@ -156,8 +161,10 @@ struct LibraryView: View {
                 }
             }
             .padding(.horizontal, 16).padding(.vertical, 4)
+            .pointerDragScroll()
         }
         .scrollIndicators(.hidden)
+        .reportsRowDrag(id: "library-chips")
         .sensoryFeedback(.selection, trigger: active)
     }
 
@@ -166,8 +173,8 @@ struct LibraryView: View {
         return Button { withAnimation(.snappy(duration: 0.3)) { filter = id } } label: {
             HStack(spacing: 6) {
                 Image(systemName: symbol).font(.system(size: 13, weight: .bold))
-                Text(title).font(.subheadline.weight(.semibold))
-                Text("\(count)").font(.subheadline.weight(.medium)).opacity(0.65)
+                Text(title).font(.archivo(.subheadline, weight: .semibold))
+                Text("\(count)").font(.archivo(.subheadline, weight: .medium)).opacity(0.65)
             }
             .foregroundStyle(on ? theme.onAccent : Color.primary)
             .padding(.horizontal, 14).padding(.vertical, 9)
@@ -183,8 +190,8 @@ struct LibraryView: View {
         Button { toggle(sec.id) } label: {
             HStack(spacing: 8) {
                 Image(systemName: sec.symbol).font(.system(size: 15, weight: .bold)).foregroundStyle(theme.accent)
-                Text(sec.title).font(.title3.bold())
-                Text("\(sec.items.count)").font(.subheadline.weight(.medium)).foregroundStyle(.secondary)
+                Text(sec.title).font(.archivo(.title3, weight: .bold))
+                Text("\(sec.items.count)").font(.archivo(.subheadline, weight: .medium)).foregroundStyle(.secondary)
                 Spacer()
                 if collapsible {
                     Image(systemName: "chevron.down").font(.footnote.weight(.bold)).foregroundStyle(.secondary)

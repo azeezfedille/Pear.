@@ -269,6 +269,7 @@ struct HomeView: View {
     @Environment(ContentPrefs.self) private var contentPrefs
     @Environment(\.scenePhase) private var phase
     @Environment(\.wideLayout) private var wide
+    @Environment(ShellNav.self) private var shellNav
     @AppStorage("tmdb.key") private var tmdbKey = ""
     @AppStorage("mdblist.key") private var mdbKey = ""
     @AppStorage("mdblist.lists") private var mdbLists = ""
@@ -298,16 +299,18 @@ struct HomeView: View {
     private var selectedLists: Set<Int> { Set(mdbLists.split(separator: ",").compactMap { Int($0) }) }
 
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: shellNav.binding(for: .home)) {
             feed
-                .navigationDestination(for: MetaPreview.self) { DetailView(item: $0) }
-                .navigationDestination(for: ResumeTarget.self) { DetailView(item: $0.item, startSeason: $0.season, startEpisode: $0.episode) }
-                .navigationDestination(for: CatalogRow.self) { CatalogGridView(row: $0) }
+                .shellDestinations()
                 .task(id: addonTaskID) { await model.load(addons: store.enabledAddons, rules: contentPrefs.rules, pickers: store.pickerIDs, key: addonTaskID.joined(separator: "|")) }
                 .task(id: themesTaskID) { await model.loadThemes(rules: contentPrefs.rules, enrichWith: store.enrichmentAddon, key: themesTaskID) }
                 .task(id: listsTaskID) { await model.loadLists(selected: selectedLists, rules: contentPrefs.rules, key: listsTaskID) }
                 .task(id: suggestionsTaskID) { await model.loadSuggestions(last: history.lastWatched, rules: contentPrefs.rules, key: suggestionsTaskID) }
                 .task(id: history.finishedSeries) { await model.loadUpNext(history.finishedEntries, key: history.finishedSeries.sorted().joined(separator: ",")) }
+                .modifier(PresencePolling())
+        }
+        .onReceive(NotificationCenter.default.publisher(for: Notification.Name("pear.refresh"))) { _ in
+            Task { await refresh() }
         }
     }
 
@@ -352,16 +355,26 @@ struct HomeView: View {
     /// Sidebar layout: the day's featured titles as a big poster panel on the left, the rows on the right. Drag the
     /// rows left to cover the poster and get the whole width for titles.
     private var wideFeed: some View {
-        CollapsingSplit(showsHero: !model.hero.isEmpty) {
+        // Keep the panel mounted while the hero is still loading, so the skeleton has somewhere to show.
+        CollapsingSplit(showsHero: !model.hero.isEmpty || !model.settled) {
             WideHeroPanel(items: model.hero, tint: $tint)
         } pane: { ctx in
+            // With no hero at all the feed starts beside the sidebar; while loading the skeleton supplies that space.
+            let extraInset: CGFloat = (model.hero.isEmpty && model.settled) ? ctx.leadingInset : 0
             PaneScroll(ctx: ctx, refresh: refresh) {
-                LazyVStack(alignment: .leading, spacing: 30) { feedRows }
-                    .padding(.leading, 14)
+                LazyVStack(alignment: .leading, spacing: 28) { feedRows }
+                    .padding(.leading, 14 + extraInset)
                     .animation(loadAnimation, value: heroDeps)
-                    .background(alignment: .top, content: { ambient })
             }
         }
+        .background(alignment: .topLeading) {
+            GeometryReader { geo in
+                ambientWash(height: min(geo.size.height, 1100))
+            }
+            .animation(.easeInOut(duration: 0.9), value: tintKey)
+            .allowsHitTesting(false)
+        }
+        .sidebarBleed()
         .ignoresSafeArea(.container, edges: [.top, .bottom])
         .navigationBarTitleDisplayMode(.inline)
         .profileToolbar(logo: true)
@@ -379,8 +392,9 @@ struct HomeView: View {
 
     /// Everything under the hero: continue watching, themed collections and the catalogue rows.
     @ViewBuilder private var feedRows: some View {
-        if !history.continueEntries.isEmpty || !model.upNext.isEmpty {
-            ContinueRow(entries: history.continueEntries, upNext: model.upNext)
+        let live: [LivePresence] = PresenceService.shared.others
+        if !history.continueEntries.isEmpty || !model.upNext.isEmpty || !live.isEmpty {
+            ContinueRow(entries: history.continueEntries, upNext: model.upNext, live: live)
         }
         if let t = themeRow(0) { ThemeCarousel(row: t) }
         ForEach(visible(model.suggested)) { CatalogRowView(row: $0) }
@@ -422,11 +436,32 @@ struct HomeView: View {
         }
     }
 
+    /// Phone hero wash. The wide layout draws `ambientWash` behind the whole split instead, so it does not scroll.
     @ViewBuilder private var ambient: some View {
         let t = tint ?? theme.accent
         LinearGradient(colors: [t.opacity(0.7), t.opacity(0.25), .clear], startPoint: .top, endPoint: .bottom)
             .frame(height: 1100)
             .allowsHitTesting(false)
+    }
+
+    /// Animates a wash colour change. `Color` is not a stable animation identity across resolutions, so use its text form.
+    private var tintKey: String { String(describing: tint ?? theme.accent) }
+
+    /// One static wash behind the poster panel and the feed: a full-width band plus a wide leading glow.
+    private func ambientWash(height: CGFloat) -> some View {
+        let color: Color = tint ?? theme.accent
+        let band = LinearGradient(stops: [.init(color: color.opacity(0.70), location: 0),
+                                          .init(color: color.opacity(0.25), location: 0.5),
+                                          .init(color: .clear, location: 1)],
+                                  startPoint: .top, endPoint: .bottom)
+        let glow = LinearGradient(colors: [color.opacity(0.35), .clear],
+                                  startPoint: .leading, endPoint: .trailing)
+        return ZStack(alignment: .topLeading) {
+            band.frame(maxWidth: .infinity).frame(height: height)
+            glow.frame(width: 900, height: height)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .allowsHitTesting(false)
     }
 
     private func refresh() async {
@@ -473,6 +508,7 @@ struct HeroCarousel: View {
                 }
             }
             .scrollTargetLayout()
+            .pointerDragScroll()
         }
         .scrollTargetBehavior(.paging)
         .scrollPosition(id: $page)
@@ -550,20 +586,20 @@ private struct HeroPage: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
                 Label(item.typeLabel.uppercased(), systemImage: item.type == "series" ? "tv" : "film")
-                    .font(.caption2.weight(.heavy)).tracking(1.2)
+                    .font(.archivo(.caption2, weight: .heavy)).tracking(1.2)
                     .padding(.horizontal, 9).padding(.vertical, 4)
                     .background(.white.opacity(0.18), in: Capsule())
-                if let y = item.year { Text(String(y)).font(.subheadline.weight(.semibold)).opacity(0.9) }
+                if let y = item.year { Text(String(y)).font(.archivo(.subheadline, weight: .semibold)).opacity(0.9) }
             }
             // Logo when we have one, title text otherwise (text shows first, then swaps once the logo has loaded).
-            TitleArt(item: item, maxWidth: 270, maxHeight: 86, font: .system(size: 38, weight: .heavy, design: .rounded))
+            TitleArt(item: item, maxWidth: 270, maxHeight: 86, font: .archivo(size: 38, weight: .heavy))
             InlineRatings(item: item)
             if let d = item.description, !d.isEmpty {
-                Text(d).font(.subheadline).lineLimit(2).opacity(0.85)
+                Text(d).font(.archivo(.subheadline)).lineLimit(2).opacity(0.85)
             }
             // Flat on purpose: live glass over artwork that is moving would be re-sampled every frame.
             Text("Details")
-                .font(.subheadline.weight(.semibold)).padding(.horizontal, 18).padding(.vertical, 10)
+                .font(.archivo(.subheadline, weight: .semibold)).padding(.horizontal, 18).padding(.vertical, 10)
                 .background(.white.opacity(0.2), in: Capsule())
                 .overlay(Capsule().strokeBorder(.white.opacity(0.28), lineWidth: 0.5))
                 .padding(.top, 2)
@@ -578,7 +614,7 @@ private struct HeroPage: View {
     }
 }
 
-private extension LinearGradient {
+extension LinearGradient {
     /// Top-to-bottom gradient that holds `from` opacity down to `start` (0...1 of the height), then eases to `to`
     /// at the bottom along a smoothstep curve. A plain two-stop ramp has a visible kink where it begins; the
     /// eased curve starts and ends with zero slope, which is what makes a fade read as seamless.
@@ -598,14 +634,18 @@ private extension LinearGradient {
 /// re-evaluated the view and re-rasterised the masked artwork on every tick, and stepped visibly). It stops under
 /// Reduce Motion and in Low Power Mode. When the page stops being active the zoom is left alone while the page is
 /// still sliding out, and only reset once it is off screen, so nothing snaps back mid-swipe.
-private struct KenBurns<Content: View>: View {
+struct KenBurns<Content: View>: View {
     let active: Bool
+    let targetScale: CGFloat
+    let duration: Double
     let content: Content
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var zoomed = false
 
-    init(active: Bool, @ViewBuilder content: () -> Content) {
+    init(active: Bool, targetScale: CGFloat = 1.08, duration: Double = 9, @ViewBuilder content: () -> Content) {
         self.active = active
+        self.targetScale = targetScale
+        self.duration = duration
         self.content = content()
     }
 
@@ -613,13 +653,13 @@ private struct KenBurns<Content: View>: View {
 
     var body: some View {
         content
-            .scaleEffect(zoomed ? 1.08 : 1)
+            .scaleEffect(zoomed ? targetScale : 1)
             .task(id: moving) {
                 if moving {
                     reset()
                     try? await Task.sleep(for: .milliseconds(40))
                     guard !Task.isCancelled else { return }
-                    withAnimation(.linear(duration: 9)) { zoomed = true }
+                    withAnimation(.linear(duration: duration)) { zoomed = true }
                 } else {
                     try? await Task.sleep(for: .seconds(1.2))
                     guard !Task.isCancelled else { return }
@@ -711,23 +751,28 @@ struct InlineRatings: View {
 
 // MARK: - Continue Watching
 
-/// One carousel holds both in-progress titles and the next episode of finished ones, most recent first.
+/// One carousel holds both in-progress titles and the next episode of finished ones, most recent first. A title that another
+/// device is playing right now comes first, and replaces that title's saved card and its Up Next card.
 struct ContinueRow: View {
     let entries: [WatchHistory.Entry]
     let upNext: [UpNextItem]
+    var live: [LivePresence] = []
     @Environment(ThemeStore.self) private var theme
 
     private enum Card: Identifiable {
+        case playing(LivePresence)
         case resume(WatchHistory.Entry)
         case next(UpNextItem)
         var id: String {
             switch self {
+            case .playing(let p): return "l-\(p.id)"
             case .resume(let e): return "r-\(e.id)"
             case .next(let n): return "n-\(n.id)"
             }
         }
         var date: Date {
             switch self {
+            case .playing: return .distantFuture
             case .resume(let e): return e.updated
             case .next(let n): return n.updated
             }
@@ -735,40 +780,64 @@ struct ContinueRow: View {
     }
 
     private var cards: [Card] {
-        (entries.map(Card.resume) + upNext.map(Card.next)).sorted { $0.date > $1.date }
+        let saved: [WatchHistory.Entry] = entries.filter { e in !live.contains { e.matches($0.item.id) } }
+        let next: [UpNextItem] = upNext.filter { n in !live.contains { $0.item.id == n.item.id } }
+        let rest: [Card] = (saved.map(Card.resume) + next.map(Card.next)).sorted { $0.date > $1.date }
+        return live.map(Card.playing) + rest
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 8) {
                 Image(systemName: "play.circle.fill").font(.system(size: 15, weight: .bold)).foregroundStyle(theme.accent2)
-                Text("Continue Watching").font(.title3.bold())
+                Text("Continue Watching").font(.archivo(.title3, weight: .bold))
             }
             .padding(.horizontal, 16)
             ScrollView(.horizontal) {
                 LazyHStack(spacing: 14) {
                     ForEach(cards) { card in
                         switch card {
+                        case .playing(let p): PresenceCard(live: p)
                         case .resume(let e): ContinueCard(entry: e)
                         case .next(let n): UpNextCard(entry: n)
                         }
                     }
                 }
                 .scrollTargetLayout()
+                .pointerDragScroll()
             }
             .contentMargins(.horizontal, 16, for: .scrollContent)
             .scrollTargetBehavior(.viewAligned)
             .scrollIndicators(.hidden)
+            .reportsRowDrag(id: "continue")
         }
     }
 }
 
 /// 16:9 card: episode still (or movie backdrop), where you stopped, and how much is left.
-private struct ContinueCard: View {
+struct ContinueCard: View {
     let entry: WatchHistory.Entry
+    /// A fixed width for carousels; `fillsWidth` lets a grid column decide the width instead.
+    var width: CGFloat? = nil
+    var fillsWidth = false
+    @State private var showParty = false
     @Environment(WatchHistory.self) private var history
     @Environment(ThemeStore.self) private var theme
-    private let width: CGFloat = 270
+    @Environment(\.wideLayout) private var wideLayout
+
+    private var cardWidth: CGFloat? {
+        if fillsWidth { return nil }
+        if let width { return width }
+        return wideLayout ? 270 * 1.33 : 270
+    }
+    private var imageSize: CGFloat { cardWidth ?? (wideLayout ? 270 * 1.33 : 270) }
+    private var fillWidth: CGFloat? { fillsWidth ? .infinity : nil }
+    private var nameFont: Font {
+        wideLayout ? .archivo(size: 15 * 1.2, weight: .semibold) : .archivo(.subheadline, weight: .semibold)
+    }
+    private var subtitleFont: Font {
+        wideLayout ? .archivo(size: 12 * 1.2) : .archivo(.caption)
+    }
 
     private var thumb: URL? {
         entry.thumb.flatMap(URL.init(string:)) ?? entry.item.backdropURL ?? entry.item.posterURL
@@ -785,22 +854,25 @@ private struct ContinueCard: View {
             VStack(alignment: .leading, spacing: 8) {
                 Color.clear
                     .aspectRatio(16.0 / 9.0, contentMode: .fit)
-                    .frame(width: width)
-                    .overlay { StillImage(url: thumb, size: width) }
+                    .frame(width: cardWidth)
+                    .overlay { StillImage(url: thumb, size: imageSize) }
                     .overlay { LinearGradient(colors: [.clear, .black.opacity(0.5)], startPoint: .center, endPoint: .bottom) }
                     .overlay(alignment: .topTrailing) {
-                        Text(Fmt.clock(entry.position)).font(.system(size: 11, weight: .bold)).monospacedDigit()
+                        Text(Fmt.clock(entry.position)).font(.archivo(size: 11, weight: .bold)).monospacedDigit()
                             .foregroundStyle(.white).padding(.horizontal, 7).padding(.vertical, 3)
                             .background(.black.opacity(0.62), in: Capsule()).padding(8)
                     }
                     .overlay(alignment: .bottom) { progressBar }
                     .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(entry.item.name).font(.subheadline.weight(.semibold)).lineLimit(1)
-                    Text(subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    Text(entry.item.name).font(nameFont).lineLimit(1)
+                    Text(subtitle).font(subtitleFont).foregroundStyle(.secondary).lineLimit(1)
                 }
-                .frame(width: width, alignment: .leading)
+                .frame(width: cardWidth, alignment: .leading)
             }
+            .frame(maxWidth: fillWidth, alignment: .leading)
+            .contentShape(Rectangle())
+            .hoverEffect(.lift)
         }
         .buttonStyle(PressableStyle())
         .contextMenu {
@@ -808,8 +880,9 @@ private struct ContinueCard: View {
                 withAnimation { history.remove(entry.id) }
             }
             Divider()
-            PosterContextMenu(item: entry.item, artwork: false)
+            PosterContextMenu(item: entry.item, artwork: false, onParty: { showParty = true })
         }
+        .sheet(isPresented: $showParty) { PartySheet(suggest: entry.item) }
     }
 
     private var progressBar: some View {
@@ -823,34 +896,147 @@ private struct ContinueCard: View {
     }
 }
 
+// MARK: - Currently watching
+
+/// "Currently watching": looks for what the other devices are playing while Home is up and the app is in front. A modifier of
+/// its own, so Home's long modifier chain stays easy on the compiler.
+struct PresencePolling: ViewModifier {
+    @Environment(\.scenePhase) private var scenePhase
+
+    func body(content: Content) -> some View {
+        content.task(id: scenePhase) {
+            if scenePhase == ScenePhase.active { await PresenceService.shared.poll() }
+        }
+    }
+}
+
+/// Like a Continue Watching card, for a title another device is playing now: a green badge names the device, and the position
+/// moves on while it plays. Opens the title at that episode; the player then starts at the live position.
+struct PresenceCard: View {
+    let live: LivePresence
+    @Environment(ThemeStore.self) private var theme
+    @Environment(\.wideLayout) private var wideLayout
+
+    private var cardWidth: CGFloat { wideLayout ? 270 * 1.33 : 270 }
+    private var nameFont: Font {
+        wideLayout ? .archivo(size: 15 * 1.2, weight: .semibold) : .archivo(.subheadline, weight: .semibold)
+    }
+    private var subtitleFont: Font {
+        wideLayout ? .archivo(size: 12 * 1.2) : .archivo(.caption)
+    }
+    private var thumb: URL? {
+        live.thumb.flatMap(URL.init(string:)) ?? live.item.backdropURL ?? live.item.posterURL
+    }
+    private var badge: String {
+        (live.paused ? "PAUSED ON " : "PLAYING ON ") + live.deviceName.uppercased()
+    }
+
+    var body: some View {
+        // A paused device does not move, so its clock only needs to tick rarely.
+        TimelineView(.periodic(from: .now, by: live.paused ? 3600 : 1)) { context in
+            let position = live.position(at: context.date)
+            let progress: Double = live.duration > 0 ? min(max(position / live.duration, 0), 1) : 0
+            NavigationLink(value: ResumeTarget(item: live.item, season: live.season, episode: live.episode)) {
+                VStack(alignment: .leading, spacing: 8) {
+                    Color.clear
+                        .aspectRatio(16.0 / 9.0, contentMode: .fit)
+                        .frame(width: cardWidth)
+                        .overlay { StillImage(url: thumb, size: cardWidth) }
+                        .overlay { LinearGradient(colors: [.clear, .black.opacity(0.5)], startPoint: .center, endPoint: .bottom) }
+                        .overlay(alignment: .topLeading) {
+                            HStack(spacing: 5) {
+                                Circle().fill(Color.green).frame(width: 7, height: 7)
+                                Text(badge).font(.archivo(size: 10, weight: .heavy)).tracking(0.8).lineLimit(1)
+                            }
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 8).padding(.vertical, 4)
+                            .background(.black.opacity(0.62), in: Capsule())
+                            .padding(8)
+                            .frame(maxWidth: cardWidth - 70, alignment: .leading)
+                        }
+                        .overlay(alignment: .topTrailing) {
+                            Text(Fmt.clock(position)).font(.archivo(size: 11, weight: .bold)).monospacedDigit()
+                                .foregroundStyle(.white).padding(.horizontal, 7).padding(.vertical, 3)
+                                .background(.black.opacity(0.62), in: Capsule()).padding(8)
+                        }
+                        .overlay(alignment: .bottom) {
+                            GeometryReader { g in
+                                ZStack(alignment: .leading) {
+                                    Rectangle().fill(.white.opacity(0.3))
+                                    Rectangle().fill(theme.gradient).frame(width: g.size.width * progress)
+                                }
+                            }
+                            .frame(height: 4)
+                        }
+                        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(live.item.name).font(nameFont).lineLimit(1)
+                        Text(subtitle(position)).font(subtitleFont).foregroundStyle(.secondary).lineLimit(1)
+                    }
+                    .frame(width: cardWidth, alignment: .leading)
+                }
+                .contentShape(Rectangle())
+                .hoverEffect(.lift)
+            }
+            .buttonStyle(PressableStyle())
+        }
+    }
+
+    private func subtitle(_ position: Double) -> String {
+        let left = live.duration > 0 ? Fmt.remaining(live.duration - position) : Fmt.clock(position)
+        if let s = live.season, let e = live.episode { return "S\(s) · E\(e) · \(left)" }
+        return left
+    }
+}
+
 // MARK: - Up Next
 
-private struct UpNextCard: View {
+struct UpNextCard: View {
     let entry: UpNextItem
+    var width: CGFloat? = nil
+    var fillsWidth = false
+    @State private var showParty = false
     @Environment(WatchHistory.self) private var history
     @Environment(ThemeStore.self) private var theme
-    private let width: CGFloat = 270
+    @Environment(\.wideLayout) private var wideLayout
+
+    private var cardWidth: CGFloat? {
+        if fillsWidth { return nil }
+        if let width { return width }
+        return wideLayout ? 270 * 1.33 : 270
+    }
+    private var imageSize: CGFloat { cardWidth ?? (wideLayout ? 270 * 1.33 : 270) }
+    private var fillWidth: CGFloat? { fillsWidth ? .infinity : nil }
+    private var nameFont: Font {
+        wideLayout ? .archivo(size: 15 * 1.2, weight: .semibold) : .archivo(.subheadline, weight: .semibold)
+    }
+    private var subtitleFont: Font {
+        wideLayout ? .archivo(size: 12 * 1.2) : .archivo(.caption)
+    }
 
     var body: some View {
         NavigationLink(value: ResumeTarget(item: entry.item, season: entry.season, episode: entry.episode)) {
             VStack(alignment: .leading, spacing: 8) {
                 Color.clear
                     .aspectRatio(16.0 / 9.0, contentMode: .fit)
-                    .frame(width: width)
-                    .overlay { StillImage(url: entry.thumb, size: width) }
+                    .frame(width: cardWidth)
+                    .overlay { StillImage(url: entry.thumb, size: imageSize) }
                     .overlay { LinearGradient(colors: [.clear, .black.opacity(0.5)], startPoint: .center, endPoint: .bottom) }
                     .overlay(alignment: .topLeading) {
-                        Text("UP NEXT").font(.system(size: 10, weight: .heavy)).tracking(0.8).foregroundStyle(theme.onAccent)
+                        Text("UP NEXT").font(.archivo(size: 10, weight: .heavy)).tracking(0.8).foregroundStyle(theme.onAccent)
                             .padding(.horizontal, 8).padding(.vertical, 4)
                             .background(theme.accent, in: Capsule()).padding(8)
                     }
                     .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(entry.item.name).font(.subheadline.weight(.semibold)).lineLimit(1)
-                    Text("S\(entry.season) · E\(entry.episode) · \(entry.title)").font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    Text(entry.item.name).font(nameFont).lineLimit(1)
+                    Text("S\(entry.season) · E\(entry.episode) · \(entry.title)").font(subtitleFont).foregroundStyle(.secondary).lineLimit(1)
                 }
-                .frame(width: width, alignment: .leading)
+                .frame(width: cardWidth, alignment: .leading)
             }
+            .frame(maxWidth: fillWidth, alignment: .leading)
+            .contentShape(Rectangle())
+            .hoverEffect(.lift)
         }
         .buttonStyle(PressableStyle())
         .contextMenu {
@@ -858,8 +1044,9 @@ private struct UpNextCard: View {
                 withAnimation { history.dismissUpNext(entry.item.id) }
             }
             Divider()
-            PosterContextMenu(item: entry.item, artwork: false)
+            PosterContextMenu(item: entry.item, artwork: false, onParty: { showParty = true })
         }
+        .sheet(isPresented: $showParty) { PartySheet(suggest: entry.item) }
     }
 }
 
@@ -869,8 +1056,8 @@ struct CatalogRowView: View {
     let row: CatalogRow
     @Environment(ThemeStore.self) private var theme
     @Environment(\.wideLayout) private var wide
-    /// Bigger posters in the sidebar layout.
-    private var posterWidth: CGFloat { wide ? 140 : 102 }
+    /// Denser posters in the sidebar layout.
+    private var posterWidth: CGFloat { wide ? 110 : 102 }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -880,7 +1067,7 @@ struct CatalogRowView: View {
                     if let s = row.symbol {
                         Image(systemName: s).font(.system(size: 15, weight: .bold)).foregroundStyle(row.accent(theme))
                     }
-                    Text(row.title).font(.title3.bold())
+                    Text(row.title).font(.archivo(.title3, weight: .bold))
                     Image(systemName: "chevron.right").font(.footnote.weight(.bold)).foregroundStyle(.secondary)
                 }
             }
@@ -894,17 +1081,22 @@ struct CatalogRowView: View {
                     NavigationLink(value: row) {
                         VStack(spacing: 8) {
                             Image(systemName: "arrow.right.circle").font(.title)
-                            Text("See all").font(.footnote.weight(.semibold))
+                            Text("See all").font(.archivo(.footnote, weight: .semibold))
                         }
-                        .foregroundStyle(.secondary).frame(width: 78, height: posterWidth * 1.5)   // matches the poster height
+                        .foregroundStyle(.secondary)
+                        .frame(width: 78, height: posterWidth * 1.5)   // matches the poster height
+                        .contentShape(Rectangle())
+                        .hoverEffect(.highlight)
                     }
                     .buttonStyle(.plain)
                 }
                 .scrollTargetLayout()
+                .pointerDragScroll()
             }
             .contentMargins(.horizontal, 16, for: .scrollContent)
             .scrollTargetBehavior(.viewAligned)
             .scrollIndicators(.hidden)
+            .reportsRowDrag(id: row.id)
         }
     }
 }
@@ -1003,13 +1195,15 @@ struct PosterCard: View {
                     }
                 if showsTitle {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(item.name).font(.footnote.weight(.semibold))
+                        Text(item.name).font(.archivo(.footnote, weight: .semibold))
                             .lineLimit(2, reservesSpace: true).multilineTextAlignment(.leading)
-                        Text(caption).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                        Text(caption).font(.archivo(.caption2)).foregroundStyle(.secondary).lineLimit(1)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
+            .contentShape(Rectangle())
+            .hoverEffect(.lift)
         }
         .buttonStyle(PressableStyle())
     }

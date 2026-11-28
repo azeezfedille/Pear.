@@ -12,16 +12,17 @@ enum SettingsBackup {
 
     static let keys = [
         "addon.manifestURLs", "addon.disabled", "addon.catalogPicker", "tmdb.key", "tvdb.key", "tvdb.pin", "mdblist.key", "mdblist.lists",
-        "ui.accent", "ui.networkBadges", "ui.titleLogos", "ui.landscapeLayout", "player.glass", "player.autoplayNext",
+        "ui.accent", "ui.networkBadges", "ui.titleLogos", "ui.builtInFont", "ui.landscapeLayout", "player.glass", "player.autoplayNext",
         "player.pip", "player.pillPinned", "player.pillOrder",
-        "skip.enabled", "skip.fallbackSeconds", "sub.lang", "sub.style", "subs.online", "subs.baseURL", "library.collapsed",
+        "skip.enabled", "skip.fallbackSeconds", "sub.lang", "audio.lang", "sub.style", "subs.online", "subs.baseURL", "library.collapsed",
         "profiles.list", "profiles.active", "pinned.sources", "artwork.pinned",
+        "ui.navTabs", "live.kind",
     ]
     /// Per-profile settings (each profile's hidden categories and rows): "content.prefs" plus ".<profile id>" variants.
     /// Always included, unlike the data below, because they are settings.
     static let settingsPrefixes = ["content.prefs"]
     /// Per-profile data: "watch.history" and "library.local", plus their ".<profile id>" variants.
-    static let dataPrefixes = ["watch.history", "watch.archive", "watch.log", "library.local", "library.prefs"]
+    static let dataPrefixes = ["watch.history", "watch.archive", "watch.log", "library.local", "library.prefs", "sidebar.pins"]
 
     enum Failure: LocalizedError {
         case unreadable, notBackup, newer

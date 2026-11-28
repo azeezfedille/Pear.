@@ -14,7 +14,7 @@ struct ProfileAvatar: View {
             Circle().fill(LinearGradient(colors: [base, base.opacity(0.62)], startPoint: .topLeading, endPoint: .bottomTrailing))
             if profile.symbol.isEmpty {
                 Text(profile.initial)
-                    .font(.system(size: size * 0.46, weight: .bold, design: .rounded))
+                    .font(.archivo(size: size * 0.46, weight: .bold))
                     .foregroundStyle(base.contrastingForeground)
             } else {
                 Image(systemName: profile.symbol)
@@ -167,6 +167,9 @@ enum ProfileTarget: Identifiable {
 
 /// "Who's watching?": tap a profile to switch, or enter Manage mode to edit, add and delete.
 struct ProfileSheet: View {
+    /// The wide layout's floating panel: no sheet, so Done and the other closes call `onClose` instead.
+    var floating = false
+    var onClose: (() -> Void)? = nil
     @Environment(\.dismiss) private var dismiss
     @Environment(ProfileStore.self) private var profiles
     @Environment(SimklStore.self) private var simkl
@@ -177,22 +180,44 @@ struct ProfileSheet: View {
     @State private var showProfile = false
     @State private var showDownloads = false
     @State private var showSimkl = false
+    @State private var showPair = false
+    @State private var showParty = false
+    @State private var showSettings = false
+    @State private var navConfig = NavConfig.shared
     @Environment(DownloadManager.self) private var downloads
     @State private var detent: PresentationDetent = .medium
 
     private let columns = [GridItem(.adaptive(minimum: 96, maximum: 120), spacing: 16, alignment: .top)]
 
+    init(floating: Bool = false, onClose: (() -> Void)? = nil) {
+        self.floating = floating
+        self.onClose = onClose
+    }
+
     var body: some View {
+        if floating {
+            panel
+                .sheet(item: $target) { ProfileEditor(target: $0) }
+        } else {
+            panel
+                .presentationDetents([.medium, .large], selection: $detent)
+                .sheet(item: $target) { ProfileEditor(target: $0) }
+        }
+    }
+
+    private var panel: some View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: 28) {
-                    if !managing { profileLink; simklLink; downloadsLink }
+                    if !managing { profileLink; simklLink; pairLink; partyLink; downloadsLink }
+                    // Settings is reachable from here when the user has taken it out of the tab bar.
+                    if !managing && !floating && !navConfig.contains(.settings) { settingsLink }
                     LazyVGrid(columns: columns, spacing: 22) {
                         ForEach(profiles.profiles) { tile($0) }
                         if profiles.canAdd { addTile }
                     }
                     Text(footnote)
-                        .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                        .font(.archivo(.footnote)).foregroundStyle(.secondary).multilineTextAlignment(.center)
                     Button(managing ? "Done Editing" : "Manage Profiles") {
                         withAnimation(.snappy) { managing.toggle() }
                     }
@@ -203,15 +228,45 @@ struct ProfileSheet: View {
             .navigationTitle("Who's watching?")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .topBarTrailing) { Button("Done") { dismiss() } }
+                ToolbarItem(placement: .topBarTrailing) { Button("Done") { close() } }
             }
             .navigationDestination(isPresented: $showProfile) { ProfileDetailView() }
             .navigationDestination(isPresented: $showDownloads) { DownloadsView() }
             .navigationDestination(isPresented: $showSimkl) { SimklLoginPage() }
+            .navigationDestination(isPresented: $showPair) { PairSettingsView() }
+            .navigationDestination(isPresented: $showParty) { PartyView() }
+            .navigationDestination(isPresented: $showSettings) {
+                SettingsForm()
+                    .navigationTitle("Settings")
+                    .navigationBarTitleDisplayMode(.inline)
+            }
         }
         .coversPages()
-        .presentationDetents([.medium, .large], selection: $detent)
-        .sheet(item: $target) { ProfileEditor(target: $0) }
+    }
+
+    /// Opens Settings. Only shown while Settings isn't one of the tab bar's four tabs (Settings -> Navigation bar).
+    private var settingsLink: some View {
+        Button { detent = .large; showSettings = true } label: {
+            HStack(spacing: 12) {
+                Image(systemName: "gearshape.fill").font(.title3.weight(.semibold))
+                    .foregroundStyle(theme.accent).frame(width: 44, height: 44)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Settings").font(.archivo(.headline))
+                    Text("Add-ons, appearance, navigation bar").font(.archivo(.caption)).foregroundStyle(.secondary)
+                }
+                Spacer()
+                Image(systemName: "chevron.right").font(.footnote.weight(.bold)).foregroundStyle(.secondary)
+            }
+            .padding(14)
+            .frame(maxWidth: .infinity)
+            .background(Color.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        }
+        .buttonStyle(PressableStyle())
+        .accessibilityHint("Opens Settings")
+    }
+
+    private func close() {
+        if let onClose { onClose() } else { dismiss() }
     }
 
     /// Opens the active profile's page (stats, integrations, taste). The sheet grows to full height for it.
@@ -220,8 +275,8 @@ struct ProfileSheet: View {
             HStack(spacing: 12) {
                 ProfileAvatar(profile: profiles.active, size: 44)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("View \(simkl.name(for: profiles.active))'s profile").font(.headline)
-                    Text("Stats, integrations and taste").font(.caption).foregroundStyle(.secondary)
+                    Text("View \(simkl.name(for: profiles.active))'s profile").font(.archivo(.headline))
+                    Text("Stats, integrations and taste").font(.archivo(.caption)).foregroundStyle(.secondary)
                 }
                 Spacer()
                 Image(systemName: "chevron.right").font(.footnote.weight(.bold)).foregroundStyle(.secondary)
@@ -241,9 +296,9 @@ struct ProfileSheet: View {
                 Image(systemName: "arrow.triangle.2.circlepath").font(.title3.weight(.semibold))
                     .foregroundStyle(theme.accent).frame(width: 44, height: 44)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Simkl").font(.headline)
+                    Text("Simkl").font(.archivo(.headline))
                     Text(simkl.isConnected ? "Connected" : "Log in to sync your library")
-                        .font(.caption).foregroundStyle(simkl.isConnected ? Color.green : Color.secondary)
+                        .font(.archivo(.caption)).foregroundStyle(simkl.isConnected ? Color.green : Color.secondary)
                 }
                 Spacer()
                 Image(systemName: "chevron.right").font(.footnote.weight(.bold)).foregroundStyle(.secondary)
@@ -256,15 +311,61 @@ struct ProfileSheet: View {
         .accessibilityHint("Log in to or manage your Simkl account")
     }
 
+    /// Opens Pear.pair: sign in, pair a device, or manage sync. Same card layout as Simkl above.
+    private var pairLink: some View {
+        Button { detent = .large; showPair = true } label: {
+            HStack(spacing: 12) {
+                Image(systemName: "link").font(.title3.weight(.semibold))
+                    .foregroundStyle(theme.accent).frame(width: 44, height: 44)
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 8) {
+                        Text("Pear.pair").font(.archivo(.headline))
+                        ExperimentalBadge()
+                    }
+                    Text(PairSync.shared.isSignedIn ? "Signed in on this device" : "Sync across devices")
+                        .font(.archivo(.caption)).foregroundStyle(PairSync.shared.isSignedIn ? Color.green : Color.secondary)
+                }
+                Spacer()
+                Image(systemName: "chevron.right").font(.footnote.weight(.bold)).foregroundStyle(.secondary)
+            }
+            .padding(14)
+            .frame(maxWidth: .infinity)
+            .background(Color.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        }
+        .buttonStyle(PressableStyle())
+        .accessibilityHint("Sign in to or manage Pear.pair sync")
+    }
+
+    /// Opens Watch Party: start a party or join one with a code. Same card layout as Pear.pair above.
+    private var partyLink: some View {
+        Button { detent = .large; showParty = true } label: {
+            HStack(spacing: 12) {
+                Image(systemName: "person.2.fill").font(.title3.weight(.semibold))
+                    .foregroundStyle(theme.accent).frame(width: 44, height: 44)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Watch Party").font(.archivo(.headline))
+                    Text("Watch together").font(.archivo(.caption)).foregroundStyle(.secondary)
+                }
+                Spacer()
+                Image(systemName: "chevron.right").font(.footnote.weight(.bold)).foregroundStyle(.secondary)
+            }
+            .padding(14)
+            .frame(maxWidth: .infinity)
+            .background(Color.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        }
+        .buttonStyle(PressableStyle())
+        .accessibilityHint("Start or join a watch party")
+    }
+
     /// Opens the Downloads page (offline files and the storage they use).
     private var downloadsLink: some View {
         Button { detent = .large; showDownloads = true } label: {
             HStack(spacing: 12) {
                 Image(systemName: "arrow.down.circle.fill").font(.title2).foregroundStyle(theme.accent).frame(width: 44, height: 44)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Downloads").font(.headline)
+                    Text("Downloads").font(.archivo(.headline))
                     Text(downloads.records.isEmpty ? "Watch offline" : "\(downloads.records.count) saved · \(DownloadFiles.sizeString(downloads.usedBytes))")
-                        .font(.caption).foregroundStyle(.secondary)
+                        .font(.archivo(.caption)).foregroundStyle(.secondary)
                 }
                 Spacer()
                 Image(systemName: "chevron.right").font(.footnote.weight(.bold)).foregroundStyle(.secondary)
@@ -277,16 +378,21 @@ struct ProfileSheet: View {
     }
 
     private var footnote: String {
-        libraryPrefs.usesSimkl(simkl)
-            ? "Watch history and Continue Watching are kept separately for each profile. This profile's library comes from Simkl, so profiles set to Simkl share it. Switch a profile to its own library in Settings."
-            : "Each profile keeps its own watch history and library on this device. Connect Simkl in Settings to sync a library across devices."
+        switch libraryPrefs.source(simkl) {
+        case .simkl:
+            return "Watch history and Continue Watching are kept separately for each profile. This profile's library comes from Simkl, so profiles set to Simkl share it. Switch a profile to its own library in Settings."
+        case .pair:
+            return "Each profile keeps its own watch history and library. This profile's library is kept in step with your other devices over Pear.pair."
+        case .local:
+            return "Each profile keeps its own watch history and library on this device. Connect Simkl in Settings to sync a library across devices."
+        }
     }
 
     private func tile(_ p: Profile) -> some View {
         let active = p.id == profiles.activeID
         return Button {
             if managing { target = .edit(p) }
-            else { profiles.select(p.id); dismiss() }
+            else { profiles.select(p.id); close() }
         } label: {
             VStack(spacing: 9) {
                 ProfileAvatar(profile: p, size: 76)
@@ -300,7 +406,7 @@ struct ProfileSheet: View {
                     }
                     .padding(4)
                     .overlay { if active && !managing { Circle().strokeBorder(theme.accent, lineWidth: 3) } }
-                Text(simkl.name(for: p)).font(.subheadline.weight(.semibold)).lineLimit(1)
+                Text(simkl.name(for: p)).font(.archivo(.subheadline, weight: .semibold)).lineLimit(1)
             }
             .frame(maxWidth: .infinity)
         }
@@ -317,7 +423,7 @@ struct ProfileSheet: View {
                     .frame(width: 76, height: 76)
                     .glassEffect(.regular.interactive(), in: .circle)
                     .padding(4)
-                Text("Add Profile").font(.subheadline.weight(.semibold)).foregroundStyle(.secondary).lineLimit(1)
+                Text("Add Profile").font(.archivo(.subheadline, weight: .semibold)).foregroundStyle(.secondary).lineLimit(1)
             }
             .frame(maxWidth: .infinity)
         }
@@ -383,7 +489,7 @@ struct ProfileEditor: View {
                         Toggle(isOn: $useSimkl) {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text("Use my Simkl name and picture")
-                                Text(a.name).font(.footnote).foregroundStyle(.secondary)
+                                Text(a.name).font(.archivo(.footnote)).foregroundStyle(.secondary)
                             }
                         }
                     } footer: {
@@ -455,7 +561,7 @@ struct ProfileEditor: View {
             ZStack {
                 Circle().fill(fill)
                 if s.isEmpty {
-                    Text(draft.initial).font(.system(size: 17, weight: .bold, design: .rounded))
+                    Text(draft.initial).font(.archivo(size: 17, weight: .bold))
                 } else {
                     Image(systemName: s).font(.system(size: 17, weight: .bold))
                 }

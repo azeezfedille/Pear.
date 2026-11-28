@@ -75,15 +75,20 @@ actor AddonClient {
     /// Drops every cached catalog / manifest response, so the next fetch goes to the network.
     func clearCache() { session.configuration.urlCache?.removeAllCachedResponses() }
 
-    /// `skip` pages through add-ons that declare it; `search` queries add-ons that declare it.
-    func catalog(addon: Addon, catalog: AddonManifest.CatalogDef, skip: Int = 0, search: String? = nil) async throws -> [MetaPreview] {
+    /// `skip` pages through add-ons that declare it; `search` queries add-ons that declare it; `genre` filters the ones
+    /// that declare it (the Live page's category chips).
+    func catalog(addon: Addon, catalog: AddonManifest.CatalogDef, skip: Int = 0, search: String? = nil,
+                 genre: String? = nil) async throws -> [MetaPreview] {
         // A Jellyfin / Plex server is answered by its backend, not over the add-on protocol.
         if let server = MediaServerRegistry.shared.backend(for: addon) {
             return try await server.catalog(type: catalog.type, id: catalog.id, skip: skip, search: search)
         }
         var extras: [String] = []
+        let safe = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-._~"))
+        if let g = genre?.trimmingCharacters(in: .whitespacesAndNewlines), !g.isEmpty {
+            extras.append("genre=" + (g.addingPercentEncoding(withAllowedCharacters: safe) ?? g))
+        }
         if let q = search?.trimmingCharacters(in: .whitespacesAndNewlines), !q.isEmpty {
-            let safe = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-._~"))
             extras.append("search=" + (q.addingPercentEncoding(withAllowedCharacters: safe) ?? q))
         }
         if skip > 0 { extras.append("skip=\(skip)") }

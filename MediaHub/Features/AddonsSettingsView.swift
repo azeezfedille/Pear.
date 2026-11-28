@@ -23,14 +23,14 @@ struct AddonsSettingsView: View {
             } header: {
                 Text("Installed")
             } footer: {
-                Text("Add-ons are used from top to bottom. That sets the order of Home rows, search results and sources, so put the ones you prefer first. Switch an add-on off to skip it without removing it. Tap Edit to drag them into order; swipe left to remove one.\n\nThe gear opens an add-on's setup page in your browser. After changing settings there, copy the new add-on link it gives you, add it below, then remove the old one.")
+                Text("Add-ons are used from top to bottom. That sets the order of Home rows, search results and sources, so put the ones you prefer first. Switch an add-on off to skip it without removing it. Tap Edit to drag them into order; swipe left to remove one.\n\nAdd-ons that offer TV channels or sports show up on the Live page instead of Home.\n\nThe gear opens an add-on's setup page in your browser. After changing settings there, copy the new add-on link it gives you, add it below, then remove the old one.")
             }
 
             if !store.addons.isEmpty {
                 Section {
                     Button { reloadAll() } label: { Label("Reload all add-ons", systemImage: "arrow.clockwise") }
                         .disabled(!reloading.isEmpty)
-                    if let note { Text(note).font(.footnote).foregroundStyle(.secondary) }
+                    if let note { Text(note).font(.archivo(.footnote)).foregroundStyle(.secondary) }
                 }
             }
 
@@ -68,14 +68,14 @@ struct AddonsSettingsView: View {
     private func row(_ a: Addon) -> some View {
         HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 3) {
-                Text(a.manifest.name).font(.headline).lineLimit(1)
+                Text(a.manifest.name).font(.archivo(.headline)).lineLimit(1)
                 if let d = a.manifest.description, !d.isEmpty {
-                    Text(d).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                    Text(d).font(.archivo(.caption)).foregroundStyle(.secondary).lineLimit(2)
                 }
-                Text(detailLine(a)).font(.caption2).foregroundStyle(.tertiary).lineLimit(1)
+                Text(detailLine(a)).font(.archivo(.caption2)).foregroundStyle(.tertiary).lineLimit(1)
                 if a.needsConfiguration {
                     Label("Needs setup", systemImage: "exclamationmark.circle.fill")
-                        .font(.caption2.weight(.semibold)).foregroundStyle(.orange)
+                        .font(.archivo(.caption2, weight: .semibold)).foregroundStyle(.orange)
                 }
             }
             .opacity(store.isEnabled(a) ? 1 : 0.45)

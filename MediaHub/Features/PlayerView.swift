@@ -1,5 +1,7 @@
 import SwiftUI
 import Combine
+import AVFoundation
+import MediaPlayer
 import AetherEngine
 
 struct PlayRequest: Identifiable {
@@ -20,6 +22,9 @@ struct PlayRequest: Identifiable {
     var sourceSignature: String? = nil
     /// Set for torrent sources: the real URL is resolved by P2PManager when playback starts.
     var p2p: P2PSource? = nil
+    /// A live channel or match from the Live page. It has no length to resume, no episode to continue with and nothing
+    /// to mark as watched, so history, Simkl, presence, intro skipping and subtitle lookups all stay out of it.
+    var isLive: Bool = false
 }
 
 /// Playback position lives in its own object: only views that read it (seek bar, skip button) redraw on the
@@ -56,6 +61,8 @@ final class PlayerModel {
     @ObservationIgnored private var addedOnline: [String: Int] = [:]
     /// Playback speed, 0.5...2.0 in continuous steps. The engine clamps it again to what the active backend supports.
     private(set) var rate: Double = 1.0
+    /// Set only while this device hosts a watch party: seeks and speed changes reach the room through it (Party/).
+    @ObservationIgnored weak var transportObserver: PlayerTransportObserver?
     private(set) var engine: AetherEngine?
     /// Last request handed to start(), and whether P2PManager tore the engine down behind our back (idle, background, memory, network, call).
     @ObservationIgnored private var lastRequest: PlayRequest?
@@ -88,6 +95,8 @@ final class PlayerModel {
     @ObservationIgnored private var isShutDown = false
     @ObservationIgnored private var preferredSubtitleLanguage: String?
     @ObservationIgnored private var autoSelectSubtitle = false
+    @ObservationIgnored private var preferredAudioLanguage: String?
+    @ObservationIgnored private var autoSelectAudio = false
     @ObservationIgnored private var rateTask: Task<Void, Never>?
     /// The engine may drop back to 1x on a (re)load, seek or pause; the chosen speed is pushed again on the next `.playing`.
     @ObservationIgnored private var rateStale = false
@@ -95,6 +104,12 @@ final class PlayerModel {
     /// The viewer's default subtitle language (nil = off). Applied when tracks become available.
     func configure(defaultSubtitleLanguage lang: String?) {
         if preferredSubtitleLanguage == nil { preferredSubtitleLanguage = lang }
+    }
+
+    /// The viewer's favourite audio language (nil = whatever the file starts with). Applied once per item, when tracks
+    /// become available; picking a track by hand in the player only changes that item.
+    func configure(defaultAudioLanguage lang: String?) {
+        preferredAudioLanguage = lang
     }
 
     /// `replacing`: the engine is already playing something else (episode switch).
@@ -118,6 +133,7 @@ final class PlayerModel {
         let startAt = exact ? (resume ?? 0) : ((resume ?? 0) > 30 ? (resume ?? 0) : 0)
         if wasDropped, keptDuration > 0 { playhead.duration = keptDuration }
         if startAt > 0 { playhead.position = startAt; holdPosition = startAt }      // seek bar holds the resume point while loading
+        updateNowPlaying()
         do {
             // An open PiP window survives a next-episode load only if the engine is not stopped in between: it hands the item over in place.
             if replacing, !engine.pictureInPictureActive { engine.stop() }
@@ -169,6 +185,7 @@ final class PlayerModel {
         onlineSubs = []; addedOnline = [:]; onlineFor = nil; loadingOnline = false
         // Default language on first start, then whatever the viewer picked, across episodes.
         autoSelectSubtitle = preferredSubtitleLanguage != nil
+        autoSelectAudio = preferredAudioLanguage != nil
         rateStale = rate != 1
     }
 
@@ -188,12 +205,14 @@ final class PlayerModel {
             case .error: holdPosition = nil; P2PManager.shared.playbackChanged(false); isPlaying = false; isPaused = false; setBuffering(false); error = "Playback failed (\(String(describing: s)))."
             default: break
             }
+            updateNowPlaying()
         }.store(in: &bag)
         engine.$duration.receive(on: DispatchQueue.main).sink { [weak self] d in
             guard let self else { return }
             // engine.stop() publishes 0: not a real duration while we are dropped or reloading.
             if (p2pDropped || holdPosition != nil) && Double(d) <= 0 { return }
             playhead.duration = Double(d)
+            updateNowPlaying()
         }.store(in: &bag)
         // P2P torn down while we weren't looking: stop the engine cleanly and wait on the play button (or a seek) to reopen.
         NotificationCenter.default.publisher(for: P2PManager.didStop)
@@ -210,6 +229,7 @@ final class PlayerModel {
                 seekTask?.cancel(); pendingTarget = nil; seekInFlight = false
                 engine.stop()
                 isPlaying = false; isPaused = true; setBuffering(false)
+                updateNowPlaying()
             }.store(in: &bag)
         // The seek bar only needs the clock to the second: 2 Hz while the controls are up, 1 Hz while they are hidden
         // (the skip-intro button is the only reader then). Fewer publishes means fewer redraws and CPU wake-ups.
@@ -306,6 +326,13 @@ final class PlayerModel {
         subtitleTracks = engine.subtitleTracks
         activeAudioID = Reflect.int(engine.activeAudioTrackIndex)
         activeSubtitleID = Reflect.int(engine.activeSubtitleTrackIndex)
+        if autoSelectAudio, !audioTracks.isEmpty {
+            autoSelectAudio = false
+            if let lang = preferredAudioLanguage, let t = bestAudio(for: lang),
+               Reflect.int(t.id) != activeAudioID {
+                selectAudio(t)
+            }
+        }
         if autoSelectSubtitle, !subtitleTracks.isEmpty {
             autoSelectSubtitle = false
             if activeSubtitleID == nil, let lang = preferredSubtitleLanguage, let t = bestSubtitle(for: lang) {
@@ -315,6 +342,18 @@ final class PlayerModel {
         }
         syncCueClock()
         refreshActiveCues()
+    }
+
+    /// First audio track in the favourite language; commentary / descriptive tracks only when nothing else matches.
+    private func bestAudio(for lang: String) -> TrackInfo? {
+        let hits = audioTracks.filter {
+            SubLanguages.matches(Reflect.string($0, "language"), lang) || SubLanguages.matches(Reflect.string($0, "name"), lang)
+        }
+        func extra(_ t: TrackInfo) -> Bool {
+            let n = (Reflect.trackTitle(t)).lowercased()
+            return n.contains("commentary") || n.contains("descriptive") || n.contains("audio description")
+        }
+        return hits.first { !extra($0) } ?? hits.first
     }
 
     /// Prefers a normal track, then a non-forced one, then anything in that language.
@@ -329,7 +368,7 @@ final class PlayerModel {
     /// Looks up OpenSubtitles for this request. With `auto`, and a default language that the file itself doesn't
     /// have, the best online match is added and switched on.
     func loadOnlineSubtitles(for r: PlayRequest, auto: Bool) async {
-        guard OpenSubtitlesClient.shared.enabled, onlineFor != r.id else { return }
+        guard !r.isLive, OpenSubtitlesClient.shared.enabled, onlineFor != r.id else { return }
         onlineFor = r.id; onlineSubs = []; loadingOnline = true
         let list = await OpenSubtitlesClient.shared.search(imdb: r.imdb, season: r.season, episode: r.episode)
         guard !Task.isCancelled, onlineFor == r.id else { return }
@@ -400,6 +439,7 @@ final class PlayerModel {
     func setRate(_ r: Double) {
         let v = min(max(r, 0.5), 2.0)
         rate = abs(v - 1) < 0.025 ? 1 : (v * 100).rounded() / 100
+        transportObserver?.playerDidSetRate(rate)
         rateTask?.cancel()
         // Setting a rate on a paused player could start it, so a paused change waits for the next `.playing`.
         guard isPlaying else { rateStale = true; return }
@@ -415,6 +455,7 @@ final class PlayerModel {
         rateStale = false
         // `setRate` takes the engine's own float type; the generic helper keeps this compiling for Float or Double.
         Self.apply(engine.setRate, rate)
+        updateNowPlaying()
     }
 
     private static func apply<T: BinaryFloatingPoint>(_ f: (T) -> Void, _ v: Double) { f(T(v)) }
@@ -428,6 +469,7 @@ final class PlayerModel {
         seekTask?.cancel()
         pendingTarget = clamp(t)
         playhead.position = pendingTarget ?? t
+        updateNowPlaying()
         seekInFlight = true
         await commitSeek()
     }
@@ -437,6 +479,7 @@ final class PlayerModel {
         let target = clamp((pendingTarget ?? playhead.position) + delta)
         pendingTarget = target
         playhead.position = target
+        updateNowPlaying()
         seekInFlight = true
         seekTask?.cancel()
         seekTask = Task { [weak self] in
@@ -449,9 +492,41 @@ final class PlayerModel {
     private func commitSeek() async {
         guard let t = pendingTarget else { seekInFlight = false; return }
         pendingTarget = nil
+        transportObserver?.playerDidSeek(to: t)
         if p2pDropped { seekInFlight = false; resumeAfterDrop(at: t); return }
         await engine?.seek(to: t)
         if pendingTarget == nil { seekInFlight = false }
+    }
+
+    // MARK: Now Playing
+
+    /// Publishes what is on screen to the lock screen, Control Center and the media keys. It runs on state, seek, rate
+    /// and episode changes only: the system extrapolates elapsed time from the rate it was given, so nothing per frame.
+    func updateNowPlaying() {
+        guard !isShutDown, let r = lastRequest else { return }
+        var info: [String: Any] = [
+            MPNowPlayingInfoPropertyMediaType: NSNumber(value: MPNowPlayingInfoMediaType.video.rawValue),
+            MPNowPlayingInfoPropertyElapsedPlaybackTime: playhead.position,
+            MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? rate : 0,
+            MPNowPlayingInfoPropertyDefaultPlaybackRate: 1.0
+        ]
+        if let season = r.season, let episode = r.episode {
+            info[MPMediaItemPropertyTitle] = r.episodeTitle ?? "S\(season) · E\(episode)"
+            info[MPMediaItemPropertyAlbumTitle] = r.item.name
+        } else {
+            info[MPMediaItemPropertyTitle] = r.item.name
+        }
+        if playhead.duration > 0 { info[MPMediaItemPropertyPlaybackDuration] = playhead.duration }
+        let center = MPNowPlayingInfoCenter.default()
+        center.nowPlayingInfo = info
+        center.playbackState = isPlaying ? .playing : (didEnd ? .stopped : .paused)
+    }
+
+    /// The player is leaving the screen: give the lock screen and media keys back to whatever comes next.
+    func clearNowPlaying() {
+        let center = MPNowPlayingInfoCenter.default()
+        center.nowPlayingInfo = nil
+        center.playbackState = .stopped
     }
 
     func shutdown() {
@@ -503,6 +578,8 @@ private struct GlassCard: ViewModifier {
 struct PlayerScreen: View {
     let provider: EpisodeProvider?
     let onClose: () -> Void
+    /// The guest's party player: its source is the room's, and the room drives it (Party/).
+    let partyGuest: Bool
     @Environment(WatchHistory.self) private var history
     @Environment(LocalLibrary.self) private var library
     @Environment(WatchLog.self) private var watchLog
@@ -510,10 +587,12 @@ struct PlayerScreen: View {
     @Environment(LibraryPrefs.self) private var libraryPrefs
     @Environment(ThemeStore.self) private var theme
     @Environment(AddonStore.self) private var store
+    @Environment(PinnedSources.self) private var pins
     @Environment(\.openURL) private var openURL
     @Environment(\.scenePhase) private var scenePhase
     @AppStorage(SubtitleStyle.storageKey) private var subJSON = ""
     @AppStorage("sub.lang") private var subLang = "off"
+    @AppStorage("audio.lang") private var audioLang = "auto"
     @AppStorage("player.glass") private var glassPref = true
     @AppStorage("player.autoplayNext") private var autoplayNext = true
     /// Pill buttons that stay visible while it is folded (Settings → Playback → Player controls).
@@ -527,6 +606,7 @@ struct PlayerScreen: View {
     @State private var showSubtitles = false
     @State private var showSources = false
     @State private var showSpeed = false
+    @State private var showDisplay = false
     /// The controls pill is showing the volume slider instead of its icons.
     @State private var showVolume = false
     @State private var volume = SystemVolume()
@@ -535,6 +615,8 @@ struct PlayerScreen: View {
     /// The pill has more than `pillFolded` items and the user unfolded it with the chevron.
     @State private var pillExpanded = false
     @State private var pillTask: Task<Void, Never>?
+    /// Fit / Stretch / Zoom / Fill, picked from the pill. Per playback: a new player screen starts on Fit.
+    @State private var videoFit: VideoFit = .fit
     /// Picture in Picture window (native AVPlayer path only; the pill hides the button otherwise).
     @State private var pip = PiPController()
     @State private var sourceGroups: [(Addon, [StreamItem])] = []
@@ -546,6 +628,9 @@ struct PlayerScreen: View {
     @State private var hideTask: Task<Void, Never>?
     @State private var scrobbled = false
     @State private var closing = false
+    /// "Currently watching": the point this file opened at. No position is announced before the player has reached it, so
+    /// another device never sees "S1E5 at 0:00" while the file is still loading. Nil until the start is known; 0 once reached.
+    @State private var presenceFloor: Double?
     /// When playback time was last added to the watch log.
     @State private var lastTick = Date()
     /// True until the first frame plays: the "pear." loader covers the black screen while the source opens.
@@ -562,43 +647,102 @@ struct PlayerScreen: View {
     @State private var info: PlayerInfo?
     /// Subtitle look, decoded once per change instead of on every redraw of the player.
     @State private var subStyle = SubtitleStyle()
+    /// Watch party: whether the panel is open, the "Your source" line a guest sees, and why a room's source did not resolve.
+    @State private var showParty = false
+    @State private var partyChip: String?
+    @State private var partyReason: String?
+    /// Host: drives the room from this player. Guest: follows the room. At most one is set.
+    @State private var hostAdapter: PartyHostAdapter?
+    @State private var guestAdapter: PartyGuestAdapter?
+    /// Bumped when a panel closes so the hidden key controller takes first responder again.
+    @State private var focusTick = 0
+    /// Pointer is over one of the three control clusters (top buttons, transport, bottom bar).
+    @State private var topHovered = false
+    @State private var centerHovered = false
+    @State private var bottomHovered = false
+    /// Tokens returned by the media remote commands, removed when the player goes away.
+    @State private var remoteTokens: [Any] = []
+
+    /// Desktop mirrors overTop / overCenter / overBottom; here the three control clusters are hovered separately and
+    /// their flags are combined, so hovering the video itself still lets the controls hide.
+    private var controlsHovered: Bool { topHovered || centerHovered || bottomHovered }
 
     /// Liquid Glass over live video is re-sampled every frame, so Low Power Mode uses the flat look.
     /// A hot phone does not: the glass stays on regardless of thermal state.
     private var glass: Bool { glassPref && !PowerMode.shared.lowPower }
 
-    init(request: PlayRequest, provider: EpisodeProvider? = nil, onClose: @escaping () -> Void) {
+    init(request: PlayRequest, provider: EpisodeProvider? = nil, onClose: @escaping () -> Void, partyGuest: Bool = false) {
         _current = State(initialValue: request)
         self.provider = provider
         self.onClose = onClose
+        self.partyGuest = partyGuest
     }
 
     var body: some View {
-        ZStack {
+        let hideCursor: Bool = !showControls && InputState.shared.pointerActive && model.isPlaying
+        return ZStack {
             Color.black.ignoresSafeArea()
-            if let engine = model.engine { AetherPlayerSurface(engine: engine).ignoresSafeArea() }
+            if let engine = model.engine {
+                // The surface keeps exactly the modifiers it had before the aspect option (just ignoresSafeArea).
+                // Zoom is applied to a container around it, never to the representable itself, so Fit lays out as before.
+                ZStack {
+                    AetherPlayerSurface(engine: engine)
+                        .ignoresSafeArea()
+                }
+                .scaleEffect(videoFit.scale)
+                // Gravity is only pushed to the engine when the user changes it; Fit is the engine's own default.
+                .onChange(of: videoFit) { _, fit in engine.videoGravity = fit.gravity }
+            }
             if pip.isActive { pipPlaceholder }
             SubtitleOverlay(cues: pip.isActive ? [] : model.activeCues, lift: showControls ? 112 : 0, style: subStyle)
                 .animation(.easeInOut(duration: 0.2), value: showControls)
-            Color.clear.contentShape(Rectangle()).onTapGesture { tapBackground() }
-            // Only while the volume pill is open: gives us the system slider and lets the pill replace iOS's own volume HUD.
-            if showVolume { SystemVolumeHost(volume: volume).frame(width: 1, height: 1).opacity(0.011).allowsHitTesting(false) }
+            PlayerPointerSurface(
+                onTouchTap: { tapBackground() },
+                onClick: { pointerClick() },
+                onPointerMoved: { pointerMoved() },
+                onVolumeStep: { step in
+                    guard !launching, model.error == nil else { return }
+                    keyTouch()
+                    adjustVolume(by: Double(step) * 0.05)
+                },
+                onSeekStep: { step in
+                    guard !launching, model.error == nil else { return }
+                    keyTouch()
+                    model.skip(by: Double(step) * 5)
+                },
+                panelOpen: anyPanelOpen
+            )
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            PlayerKeyInput(actions: keyActions, focusTick: focusTick)
+                .frame(width: 0, height: 0)
+                .allowsHitTesting(false)
+            // Gives us the system slider (and lets the pill replace iOS's own volume HUD). On iPad it stays mounted
+            // for the player's whole life so the keyboard volume keys work even when the pill is closed.
+            if showVolume || WideLayout.isPad { SystemVolumeHost(volume: volume).frame(width: 1, height: 1).opacity(0.011).allowsHitTesting(false) }
             if pausedDim { pausedOverlay }
             if model.showSpinner && model.error == nil && !showControls && !showEpisodes && !launching {
                 ProgressView().controlSize(.large).tint(.white)
+                // A torrent: phrases while peers are found, then peers, speed and progress.
+                if current.p2p != nil { P2PStatusLabel().padding(.top, 90).padding(.horizontal, 24) }
             }
-            if launching && model.error == nil { launchOverlay.transition(.opacity) }
-            if model.error != nil || (showControls && !launching) { controls.transition(.opacity) }
-            if !showEpisodes && !showSubtitles && !showSources && !showSpeed && !showInfo && model.error == nil { skipLayer }
+            if partyWaiting { partyWaitingCard.transition(.opacity) }
+            if launching && model.error == nil && !partyWaiting { launchOverlay.transition(.opacity) }
+            if (model.error != nil || (showControls && !launching)) && !partyWaiting { controls.transition(.opacity) }
+            if !showEpisodes && !showSubtitles && !showSources && !showSpeed && !showDisplay && !showInfo && !showParty && !partyGuest && model.error == nil { skipLayer }
             if showEpisodes, let provider { episodePanel(provider).transition(.move(edge: .bottom).combined(with: .opacity)) }
             if showSubtitles { subtitlePanel.transition(.move(edge: .trailing).combined(with: .opacity)) }
             if showSources { sourcesPanel.transition(.move(edge: .trailing).combined(with: .opacity)) }
             if showSpeed { speedLayer.transition(.move(edge: .bottom).combined(with: .opacity)) }
-            if showInfo, let info { infoPanel(info).transition(.move(edge: .bottom).combined(with: .opacity)) }
+            if showDisplay { displayLayer.transition(.move(edge: .bottom).combined(with: .opacity)) }
+            if showInfo, let info { infoPanel(info).transition(.scale(scale: 0.94).combined(with: .opacity)) }
+            if showParty, party.code != nil { partyPanel.transition(.move(edge: .trailing).combined(with: .opacity)) }
             if let e = model.error { errorCard(e) }
             if let n = notice { toast(n) }
         }
         .preferredColorScheme(.dark)
+        #if os(macOS)
+        .pointerVisibility(hideCursor ? .hidden : .visible)
+        #endif
         .statusBarHidden(!showControls)
         .persistentSystemOverlays(showControls ? .automatic : .hidden)
         .animation(.snappy(duration: 0.25), value: notice)
@@ -618,8 +762,16 @@ struct PlayerScreen: View {
                 save(isFinal: false)
             }
         }
+        .task {
+            // "Currently watching": a beat every 15 s while playing (a pause and the background send one at once).
+            try? await Task.sleep(for: .seconds(4))
+            while !Task.isCancelled {
+                if !model.isPaused { sendPresence(paused: false) }
+                try? await Task.sleep(for: .seconds(SyncRules.presenceBeatSeconds))
+            }
+        }
         .onChange(of: model.isPlaying) { _, playing in
-            if playing && !scrobbled { scrobbled = true; if libraryPrefs.usesSimkl(simkl) { simkl.scrobble("start", current, progress: 0) } }
+            if playing && !scrobbled { scrobbled = true; if libraryPrefs.usesSimkl(simkl), !current.isLive { simkl.scrobble("start", current, progress: 0) } }
             if playing && launching { withAnimation(.easeOut(duration: 0.25)) { launching = false } }
             if playing { scheduleHide() } else { hideTask?.cancel() }
             // The engine's native layer exists once a session is playing, and may be a new one after a reload or episode switch.
@@ -638,24 +790,44 @@ struct PlayerScreen: View {
             if paused && !showInfo { withAnimation(.easeInOut(duration: 0.2)) { showControls = true } }
             // The 15 s tick skips paused time, and a paused player can sit in the background until iOS ends the app,
             // so pausing is when the resume point gets banked.
-            if paused { save(isFinal: false) }
+            if paused {
+                save(isFinal: false)
+                // A pause pushes the position at once (cloud/CLOUD_API.md §4), not on the 60-second cadence.
+                PairSync.shared.progressSaved(titleID: current.item.id, immediate: true)
+            }
+            sendPresence(paused: paused)
             updateIdleTimer()
         }
         // Same for leaving the app while playing (PiP, background audio): the system may end it without notice.
         .onChange(of: scenePhase) { _, p in
-            if p == .background { logPlayTime(); save(isFinal: false) }
+            if p == .background {
+                logPlayTime()
+                save(isFinal: false)
+                // The 5 second timer of a quiet save never fires once the app is suspended, so send the position now.
+                PairSync.shared.progressSaved(titleID: current.item.id, immediate: true)
+                sendPresence(paused: model.isPaused)
+            }
         }
         .onChange(of: model.error) { _, _ in updateIdleTimer() }
         .onChange(of: showControls, initial: true) { _, shown in
             model.controlsVisible = shown
-            if !shown { volumeTask?.cancel(); pillTask?.cancel(); showVolume = false; pillExpanded = false }
+            if !shown {
+                volumeTask?.cancel(); pillTask?.cancel(); showVolume = false; pillExpanded = false
+                topHovered = false; centerHovered = false; bottomHovered = false
+            }
         }
+        .onChange(of: controlsHovered) { _, hovered in
+            if !hovered { scheduleHide() }
+        }
+        .onChange(of: anyPanelOpen) { _, _ in focusTick += 1 }
         // Another panel takes over: the pill goes back to its icons.
-        .onChange(of: showEpisodes || showSubtitles || showSources || showSpeed || showInfo) { _, open in
+        .onChange(of: showEpisodes || showSubtitles || showSources || showSpeed || showDisplay || showInfo || showParty) { _, open in
             if open { volumeTask?.cancel(); pillTask?.cancel(); showVolume = false; pillExpanded = false }
         }
         // Hardware buttons (or the mute tap) while the pill is open count as adjusting: the 3 s countdown restarts.
-        .onChange(of: volume.level) { _, _ in bumpVolume() }
+        .onChange(of: volume.level) { _, _ in
+            bumpVolume()
+        }
         .onChange(of: subJSON, initial: true) { _, json in subStyle = SubtitleStyle.decode(json) }
         .onChange(of: model.didEnd) { _, ended in
             if ended, autoplayNext, nextEp != nil { playNext() }
@@ -665,15 +837,20 @@ struct PlayerScreen: View {
             volume.startObserving()
             OrientationLock.set(.landscape)          // landscape only, free to flip 180°
             pip.onFailure = { flash("Picture in Picture isn't available right now") }
+            activatePlaybackSession()
+            installRemoteCommands()
         }
         .onDisappear {
             UIApplication.shared.isIdleTimerDisabled = false
+            removeRemoteCommands()
+            model.clearNowPlaying()
             volumeTask?.cancel()
             pillTask?.cancel()
             volume.stopObserving()
             pip.teardown()
             OrientationLock.set(OrientationLock.appMask)   // back to what the rest of the app allows
             // Normal exit goes through close(); this covers any other way the screen can go away.
+            detachParty()
             if !closing { finalizeCurrent(); model.shutdown() }
         }
     }
@@ -685,6 +862,7 @@ struct PlayerScreen: View {
         ZStack {
             Color.black.ignoresSafeArea()
             PearAnimationView(mode: .loader).frame(maxWidth: 340).padding(.horizontal, 24)
+            if current.p2p != nil { P2PStatusLabel().padding(.top, 140).padding(.horizontal, 24) }
             VStack {
                 HStack { circleButton("xmark", size: 42, icon: 16) { close() }; Spacer() }
                 Spacer()
@@ -705,27 +883,62 @@ struct PlayerScreen: View {
             .ignoresSafeArea().allowsHitTesting(false)
 
             VStack(spacing: 0) {
-                HStack { circleButton("xmark", size: 42, icon: 16) { close() }; Spacer() }
+                HStack(spacing: 10) {
+                    circleButton("xmark", size: 42, icon: 16) { close() }
+                    if party.code != nil { circleButton("person.2.fill", size: 42, icon: 16) { openParty() } }
+                    Spacer()
+                }
+                .onHover { topHovered = $0 }
                 Spacer()
                 transport
+                    .onHover { centerHovered = $0 }
                 Spacer()
                 bottomBar
+                    .onHover { bottomHovered = $0 }
             }
             .padding(.horizontal, 24).padding(.top, 4).padding(.bottom, 6)
         }
         .foregroundStyle(.white)
     }
 
+    /// A guest has no skip or pause of their own: the outer buttons are blank and the middle one asks the host.
     private var transport: some View {
-        HStack(spacing: 38) {
-            circleButton("gobackward.10", size: 50, icon: 21) { model.skip(by: -10); scheduleHide() }
-            ZStack {
-                circleButton(model.isPlaying ? "pause.fill" : "play.fill", size: 68, icon: 28) { model.togglePlay(); scheduleHide() }
+        VStack(spacing: 12) {
+            HStack(spacing: 38) {
+                if partyGuest {
+                    Color.clear.frame(width: 50, height: 50)
+                } else {
+                    circleButton("gobackward.10", size: 50, icon: 21) { model.skip(by: -10); scheduleHide() }
+                }
+                ZStack {
+                    circleButton(transportIsPlaying ? "pause.fill" : "play.fill", size: 68, icon: 28) {
+                        if partyGuest { askHostToggle() } else { model.togglePlay(); scheduleHide() }
+                    }
                     .opacity(model.showSpinner ? 0.3 : 1)
-                if model.showSpinner { ProgressView().controlSize(.large).tint(.white).allowsHitTesting(false) }
+                    if model.showSpinner { ProgressView().controlSize(.large).tint(.white).allowsHitTesting(false) }
+                }
+                if partyGuest {
+                    Color.clear.frame(width: 50, height: 50)
+                } else {
+                    circleButton("goforward.10", size: 50, icon: 21) { model.skip(by: 10); scheduleHide() }
+                }
             }
-            circleButton("goforward.10", size: 50, icon: 21) { model.skip(by: 10); scheduleHide() }
+            if partyGuest {
+                Text(transportIsPlaying ? "Ask host to pause" : "Ask host to play")
+                    .font(.archivo(.footnote, weight: .semibold)).foregroundStyle(.white.opacity(0.8))
+            }
         }
+    }
+
+    /// What the play button shows. A guest sees the room's state, not the local engine's.
+    private var transportIsPlaying: Bool {
+        partyGuest ? (party.state?.playing ?? model.isPlaying) : model.isPlaying
+    }
+
+    /// Guest: asks the host to play or pause. The room decides, and everyone follows.
+    private func askHostToggle() {
+        if transportIsPlaying { party.askHostToPause() } else { party.askHostToPlay() }
+        scheduleHide()
     }
 
     /// Bottom stack: title and episode line on the left, icon buttons on the right, both directly above the glass
@@ -733,6 +946,7 @@ struct PlayerScreen: View {
     private var bottomBar: some View {
         VStack(alignment: .leading, spacing: 10) {
             if pausedDim { pausedInfo }
+            if partyGuest { guestSourceLine }
             ViewThatFits(in: .horizontal) {
                 HStack(alignment: .bottom, spacing: 16) { titleBlock; iconRow }
                 VStack(alignment: .leading, spacing: 12) {
@@ -743,6 +957,8 @@ struct PlayerScreen: View {
             SeekBar(playhead: model.playhead, glass: glass,
                     onScrubStart: { hideTask?.cancel() },
                     onCommit: { t in Task { await model.seek(to: t); scheduleHide() } })
+                .allowsHitTesting(!partyGuest)
+                .opacity(partyGuest ? 0.5 : 1)
         }
     }
 
@@ -751,11 +967,11 @@ struct PlayerScreen: View {
         Button { openInfo() } label: {
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 8) {
-                    Text(current.item.name).font(.system(size: 24, weight: .bold)).lineLimit(1)
+                    Text(current.item.name).font(.archivo(size: 24, weight: .bold)).lineLimit(1)
                     Image(systemName: "chevron.up").font(.system(size: 14, weight: .bold)).opacity(0.85)
                 }
                 if let l = subtitleLine {
-                    Text(l).font(.system(size: 17, weight: .medium)).foregroundStyle(.white.opacity(0.75)).lineLimit(1)
+                    Text(l).font(.archivo(size: 17, weight: .medium)).foregroundStyle(.white.opacity(0.75)).lineLimit(1)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -798,12 +1014,14 @@ struct PlayerScreen: View {
     /// Whether an item applies to what is playing right now (no episodes without a provider, no audio menu with one track...).
     private func pillHas(_ item: PillItem) -> Bool {
         switch item {
-        case .speed, .sources, .volume: return true
+        case .speed: return !partyGuest
+        case .sources, .volume: return true
         case .episodes: return provider != nil
         case .pip: return pip.isAvailable || pip.isActive
+        case .aspect: return true
         case .subtitles: return !model.subtitleTracks.isEmpty || OpenSubtitlesClient.shared.enabled
         case .audio: return model.audioTracks.count > 1
-        case .next: return nextEp != nil
+        case .next: return nextEp != nil && !partyGuest
         }
     }
 
@@ -870,6 +1088,7 @@ struct PlayerScreen: View {
         case .subtitles:
             pillButton(model.activeSubtitleID == nil ? "captions.bubble" : "captions.bubble.fill",
                        active: showSubtitles) { toggleSubtitles() }
+        case .aspect: fitMenu
         case .audio: audioMenu
         case .next: nextButton
         }
@@ -886,6 +1105,10 @@ struct PlayerScreen: View {
                 .contentShape(Circle())
         }
         .buttonStyle(PressableStyle())
+        .hoverEffect(.highlight)
+        #if os(macOS)
+        .pointerStyle(.link)
+        #endif
         .accessibilityLabel(open ? "Fewer controls" : "More controls")
     }
 
@@ -929,6 +1152,10 @@ struct PlayerScreen: View {
                 .contentShape(Circle())
         }
         .buttonStyle(PressableStyle())
+        .hoverEffect(.highlight)
+        #if os(macOS)
+        .pointerStyle(.link)
+        #endif
     }
 
     private func togglePiP() {
@@ -941,7 +1168,7 @@ struct PlayerScreen: View {
     private var pipPlaceholder: some View {
         VStack(spacing: 10) {
             Image(systemName: "pip").font(.system(size: 36, weight: .regular))
-            Text("Playing in Picture in Picture").font(.headline)
+            Text("Playing in Picture in Picture").font(.archivo(.headline))
         }
         .foregroundStyle(.white.opacity(0.7))
         .allowsHitTesting(false)
@@ -982,6 +1209,10 @@ struct PlayerScreen: View {
                 .contentShape(Circle())
         }
         .buttonStyle(PressableStyle())
+        .hoverEffect(.highlight)
+        #if os(macOS)
+        .pointerStyle(.link)
+        #endif
     }
 
     private var audioMenu: some View {
@@ -998,6 +1229,78 @@ struct PlayerScreen: View {
         }
         .menuIndicator(.hidden)
         .tint(.white)
+    }
+
+    /// Video fit: a pill button that opens the Display card (Picture: Fit / Fill / Stretch), no gestures.
+    private var fitMenu: some View {
+        Button { toggleDisplay() } label: {
+            Image(systemName: "aspectratio").font(.system(size: 19, weight: .semibold)).foregroundStyle(.white)
+                .frame(width: 46, height: 46)
+                .background { if videoFit != .fit || showDisplay { Circle().fill(theme.accent.opacity(0.6)) } }
+                .contentShape(Circle())
+        }
+        .buttonStyle(PressableStyle())
+        .accessibilityLabel("Video fit")
+    }
+
+    // MARK: Display panel
+
+    /// Floats above the icon row like the speed panel; the video keeps playing and the controls stay up.
+    private var displayLayer: some View {
+        VStack {
+            Spacer()
+            HStack {
+                Spacer()
+                displayPanel
+            }
+            .padding(.trailing, 20)
+            .padding(.bottom, 118)
+        }
+    }
+
+    private var displayPanel: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            HStack {
+                Text("Display").font(.archivo(.title2, weight: .bold))
+                Spacer()
+                circleButton("xmark", size: 34, icon: 13) { closeDisplay() }
+            }
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Picture").font(.archivo(.subheadline)).foregroundStyle(.white.opacity(0.6))
+                HStack(spacing: 4) {
+                    ForEach(Self.displayFits) { fit in
+                        let on = fit == videoFit
+                        Button {
+                            withAnimation(.snappy(duration: 0.25)) { videoFit = fit }
+                        } label: {
+                            Text(fit.title).font(.archivo(.body, weight: .bold))
+                                .foregroundStyle(on ? theme.onAccent : .white)
+                                .frame(maxWidth: .infinity).frame(height: 46)
+                                .background { if on { Capsule().fill(theme.accent) } }
+                                .contentShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+        }
+        .foregroundStyle(.white)
+        .padding(20)
+        .frame(width: 360)
+        .modifier(GlassCard(on: glass))
+    }
+
+    private static let displayFits: [VideoFit] = [.fit, .fill, .stretch]
+
+    private func toggleDisplay() {
+        hideTask?.cancel()
+        if showDisplay { closeDisplay(); return }
+        withAnimation(.snappy(duration: 0.3)) { showDisplay = true; showSpeed = false; showSubtitles = false; showSources = false; showEpisodes = false; showInfo = false }
+    }
+
+    private func closeDisplay() {
+        withAnimation(.snappy(duration: 0.3)) { showDisplay = false }
+        scheduleHide()
     }
 
     @ViewBuilder private func checkLabel(_ title: String, _ on: Bool) -> some View {
@@ -1028,6 +1331,8 @@ struct PlayerScreen: View {
     private func loadAux() async {
         nextEp = nil; segments = []; segmentsLoaded = false
         let req = current
+        guard !req.isLive else { return }         // a live channel has no intro, recap or next episode
+        guard !req.imdb.isEmpty else { return }   // the guest's placeholder, before the room's title arrives
         async let found = IntroClient.shared.segments(item: req.item, imdb: req.imdb, season: req.season, episode: req.episode)
         if let provider, req.season != nil { nextEp = await provider.next(req) }
         let segs = await found
@@ -1047,7 +1352,7 @@ struct PlayerScreen: View {
             Spacer(minLength: 0)
             VStack(alignment: .leading, spacing: 14) {
                 HStack {
-                    Text("Subtitles").font(.title3.weight(.semibold))
+                    Text("Subtitles").font(.archivo(.title3, weight: .semibold))
                     Spacer()
                     circleButton("xmark", size: 34, icon: 13) { closeSubtitles() }
                 }
@@ -1060,7 +1365,7 @@ struct PlayerScreen: View {
                             }
                         }
                         onlineSubtitles
-                        Text("APPEARANCE").font(.caption.weight(.bold)).tracking(1).foregroundStyle(.white.opacity(0.6))
+                        Text("APPEARANCE").font(.archivo(.caption, weight: .bold)).tracking(1).foregroundStyle(.white.opacity(0.6))
                         SubtitleStyleControls(showsPreview: false, onDark: true)
                     }
                     .padding(.bottom, 6)
@@ -1080,7 +1385,7 @@ struct PlayerScreen: View {
         if model.loadingOnline || !choices.isEmpty {
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 8) {
-                    Text("OPENSUBTITLES").font(.caption.weight(.bold)).tracking(1).foregroundStyle(.white.opacity(0.6))
+                    Text("OPENSUBTITLES").font(.archivo(.caption, weight: .bold)).tracking(1).foregroundStyle(.white.opacity(0.6))
                     if model.loadingOnline { ProgressView().controlSize(.small).tint(.white) }
                 }
                 VStack(spacing: 6) {
@@ -1097,7 +1402,7 @@ struct PlayerScreen: View {
     private func trackRow(_ title: String, on: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack {
-                Text(title).font(.body.weight(.medium)).lineLimit(1)
+                Text(title).font(.archivo(.body, weight: .medium)).lineLimit(1)
                 Spacer()
                 if on { Image(systemName: "checkmark").font(.subheadline.weight(.bold)).foregroundStyle(theme.accent) }
             }
@@ -1112,7 +1417,7 @@ struct PlayerScreen: View {
         hideTask?.cancel()
         if showSubtitles { closeSubtitles(); return }
         // Controls get out of the way so the subtitles can be judged where they will really appear.
-        withAnimation(.snappy(duration: 0.3)) { showSubtitles = true; showEpisodes = false; showSources = false; showSpeed = false; showInfo = false; showControls = false }
+        withAnimation(.snappy(duration: 0.3)) { showSubtitles = true; showEpisodes = false; showSources = false; showSpeed = false; showDisplay = false; showInfo = false; showControls = false }
     }
 
     private func closeSubtitles() {
@@ -1138,9 +1443,9 @@ struct PlayerScreen: View {
     private var speedPanel: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack {
-                Text("Playback speed").font(.title3.weight(.semibold))
+                Text("Playback speed").font(.archivo(.title3, weight: .semibold))
                 Spacer()
-                Text(rateText(model.rate)).font(.title3.weight(.bold).monospacedDigit())
+                Text(rateText(model.rate)).font(.archivo(.title3, weight: .bold).monospacedDigit())
                     .foregroundStyle(model.rate == 1 ? Color.white : theme.accent)
                 circleButton("xmark", size: 34, icon: 13) { closeSpeed() }
             }
@@ -1159,7 +1464,7 @@ struct PlayerScreen: View {
                 Spacer()
                 Text("2×")
             }
-            .font(.subheadline.monospacedDigit()).foregroundStyle(.white.opacity(0.75))
+            .font(.archivo(.subheadline).monospacedDigit()).foregroundStyle(.white.opacity(0.75))
         }
         .foregroundStyle(.white)
         .padding(18)
@@ -1177,7 +1482,7 @@ struct PlayerScreen: View {
     private func toggleSpeed() {
         hideTask?.cancel()
         if showSpeed { closeSpeed(); return }
-        withAnimation(.snappy(duration: 0.3)) { showSpeed = true; showSubtitles = false; showSources = false; showEpisodes = false; showInfo = false }
+        withAnimation(.snappy(duration: 0.3)) { showSpeed = true; showDisplay = false; showSubtitles = false; showSources = false; showEpisodes = false; showInfo = false }
     }
 
     private func closeSpeed() {
@@ -1190,15 +1495,16 @@ struct PlayerScreen: View {
     /// Bottom card over the video (which keeps playing): thumbnail, title, date, runtime, ratings and synopsis of
     /// the episode being watched, or of the movie.
     private func infoPanel(_ info: PlayerInfo) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
+        VStack(alignment: .center, spacing: 0) {
             Spacer(minLength: 0)
             PlayerInfoCard(info: info, logo: pausedLogo, onClose: { closeInfo() })
                 .foregroundStyle(.white)
-                .padding(20)
                 .frame(maxWidth: 720)
                 .modifier(GlassCard(on: glass))
-                .padding(.horizontal, 20).padding(.bottom, 10)
+                .padding(.horizontal, 20).padding(.vertical, 10)
+            Spacer(minLength: 0)
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     private func openInfo() {
@@ -1206,7 +1512,7 @@ struct PlayerScreen: View {
         // Filled in before the card animates in, so it slides up with content instead of popping in afterwards.
         info = basicInfo()
         withAnimation(.snappy(duration: 0.3)) {
-            showInfo = true; showEpisodes = false; showSubtitles = false; showSources = false; showSpeed = false; showControls = false
+            showInfo = true; showEpisodes = false; showSubtitles = false; showSources = false; showSpeed = false; showDisplay = false; showControls = false
         }
     }
 
@@ -1229,7 +1535,7 @@ struct PlayerScreen: View {
 
     /// IMDb, Rotten Tomatoes, Metacritic... for a title. Empty without an MDBList key.
     private func mdbRatings(for req: PlayRequest) async -> [MDBListClient.Rating] {
-        guard MDBListClient.shared.hasKey, !req.imdb.isEmpty else { return [] }
+        guard MDBListClient.shared.hasKey, !req.imdb.isEmpty, !req.isLive else { return [] }
         return await MDBListClient.shared.ratings(imdb: req.imdb, type: req.item.type)
     }
 
@@ -1238,6 +1544,7 @@ struct PlayerScreen: View {
         let req = current, item = current.item
         var out = basicInfo()
         info = out
+        if req.isLive { return }                  // channels and matches have no TMDB entry to look up
 
         if let s = req.season, let e = req.episode {
             // Episode: its own still, synopsis, air date, runtime and TMDB rating.
@@ -1289,7 +1596,7 @@ struct PlayerScreen: View {
         hideTask?.cancel()                      // controls stay up while the slider is open
         volume.refresh()
         pillTask?.cancel()
-        withAnimation(.snappy(duration: 0.3)) { showVolume = true; showSpeed = false; pillExpanded = false }
+        withAnimation(.snappy(duration: 0.3)) { showVolume = true; showSpeed = false; showDisplay = false; pillExpanded = false }
         bumpVolume()
     }
 
@@ -1326,7 +1633,7 @@ struct PlayerScreen: View {
             Spacer(minLength: 0)
             VStack(alignment: .leading, spacing: 14) {
                 HStack {
-                    Text("Sources").font(.title3.weight(.semibold))
+                    Text("Sources").font(.archivo(.title3, weight: .semibold))
                     Spacer()
                     if sourceGroups.count > 1 {
                         AddonFilterMenu(groups: sourceGroups, selection: $sourceFilter, onDark: true)
@@ -1341,26 +1648,26 @@ struct PlayerScreen: View {
                         if loadingSources && !sourceGroups.isEmpty {
                             HStack(spacing: 8) {
                                 ProgressView().controlSize(.small).tint(.white)
-                                Text("Checking more add-ons…").font(.footnote).foregroundStyle(.white.opacity(0.6))
+                                Text("Checking more add-ons…").font(.archivo(.footnote)).foregroundStyle(.white.opacity(0.6))
                             }
                             .frame(maxWidth: .infinity)
                         }
                         ForEach(SourceFilter.apply(sourceGroups, sourceFilter), id: \.0.id) { addon, items in
                             VStack(alignment: .leading, spacing: 6) {
-                                Text(addon.manifest.name.uppercased()).font(.caption.weight(.bold)).tracking(1)
+                                Text(addon.manifest.name.uppercased()).font(.archivo(.caption, weight: .bold)).tracking(1)
                                     .foregroundStyle(.white.opacity(0.6))
                                 ForEach(items) { s in sourceRow(addon, s) }
                                 if let n = p2pOffCounts[addon.id], n > 0 {
                                     Label("\(n) torrent source\(n == 1 ? "" : "s") unavailable: P2P is off (Settings → Peer-to-peer)",
                                           systemImage: "antenna.radiowaves.left.and.right.slash")
-                                        .font(.footnote).foregroundStyle(.white.opacity(0.6))
+                                        .font(.archivo(.footnote)).foregroundStyle(.white.opacity(0.6))
                                         .padding(.horizontal, 4)
                                 }
                             }
                         }
                         if !loadingSources && sourceGroups.isEmpty {
                             Text("No playable sources found for this title.")
-                                .font(.subheadline).foregroundStyle(.white.opacity(0.7))
+                                .font(.archivo(.subheadline)).foregroundStyle(.white.opacity(0.7))
                         }
                     }
                     .padding(.bottom, 6)
@@ -1381,9 +1688,9 @@ struct PlayerScreen: View {
         return Button { selectSource(addon, s) } label: {
             HStack(alignment: .top, spacing: 8) {
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(s.name ?? s.title ?? "Stream").font(.body.weight(.semibold)).lineLimit(2)
+                    Text(s.name ?? s.title ?? "Stream").font(.archivo(.body, weight: .semibold)).lineLimit(2)
                     if let d = detail, d != s.name {
-                        Text(d).font(.footnote).foregroundStyle(.white.opacity(0.65)).lineLimit(3)
+                        Text(d).font(.archivo(.footnote)).foregroundStyle(.white.opacity(0.65)).lineLimit(3)
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -1401,7 +1708,7 @@ struct PlayerScreen: View {
         sourceGroups = []
         sourceFilter = nil
         p2pOffCounts = [:]
-        withAnimation(.snappy(duration: 0.3)) { showSources = true; showSubtitles = false; showEpisodes = false; showSpeed = false; showInfo = false; showControls = false }
+        withAnimation(.snappy(duration: 0.3)) { showSources = true; showSubtitles = false; showEpisodes = false; showSpeed = false; showDisplay = false; showInfo = false; showControls = false }
         Task { await loadSources() }
     }
 
@@ -1439,16 +1746,20 @@ struct PlayerScreen: View {
     private func selectSource(_ addon: Addon, _ s: StreamItem) {
         guard let t = s.playTarget else { return }
         if addon.id == current.sourceAddonID && s.signature == current.sourceSignature { closeSources(); return }
-        let resume = model.playhead.position
+        let resume = current.isLive ? 0 : model.playhead.position   // a live stream has no position to carry over
         save()
         let next = PlayRequest(url: t.url, headers: s.requestHeaders, item: current.item, key: current.key, imdb: current.imdb,
                                season: current.season, episode: current.episode, episodeTitle: current.episodeTitle,
                                logo: current.logo, thumb: current.thumb,
-                               sourceAddonID: addon.id, sourceSignature: s.signature, p2p: t.p2p)
+                               sourceAddonID: addon.id, sourceSignature: s.signature, p2p: t.p2p, isLive: current.isLive)
+        presenceFloor = nil               // the old playhead must not be announced under the new stream
         current = next
+        hostAdapter?.loadSource(from: next, resumeAt: resume)
+        if partyGuest { partyChip = PartySourceResolver.chipText(addon: addon, stream: s) }
         withAnimation(.snappy(duration: 0.3)) { showSources = false; showControls = true }
         Task {
             await model.start(next, resume: resume, replacing: true)
+            presenceFloor = resume
             scheduleHide()
         }
     }
@@ -1469,7 +1780,7 @@ struct PlayerScreen: View {
     private func openEpisodes() {
         guard provider != nil else { return }
         hideTask?.cancel()
-        withAnimation(.snappy(duration: 0.3)) { showEpisodes = true; showSubtitles = false; showSources = false; showSpeed = false; showInfo = false; showControls = false }
+        withAnimation(.snappy(duration: 0.3)) { showEpisodes = true; showSubtitles = false; showSources = false; showSpeed = false; showDisplay = false; showInfo = false; showControls = false }
     }
 
     private func closeEpisodes() {
@@ -1488,11 +1799,15 @@ struct PlayerScreen: View {
             switching = nil
             guard !closing else { return }
             guard let next else { flash("No playable source found for that episode"); return }
+            presenceFloor = nil               // the old playhead must not be announced under the new episode
             finalizeCurrent()                 // save + scrobble the episode we are leaving
             current = next
+            let resume = resumePoint(for: next)
+            hostAdapter?.loadSource(from: next, resumeAt: resume)
             scrobbled = false
             withAnimation(.snappy(duration: 0.3)) { showEpisodes = false; showControls = true }
-            await model.start(next, resume: resumePoint(for: next), replacing: true)
+            await model.start(next, resume: resume, replacing: true)
+            presenceFloor = resume ?? 0
             scheduleHide()
         }
     }
@@ -1507,7 +1822,7 @@ struct PlayerScreen: View {
 
     private func toast(_ message: String) -> some View {
         VStack {
-            Text(message).font(.subheadline.weight(.semibold)).foregroundStyle(.white)
+            Text(message).font(.archivo(.subheadline, weight: .semibold)).foregroundStyle(.white)
                 .padding(.horizontal, 16).padding(.vertical, 10)
                 .background(.black.opacity(0.78), in: Capsule())
                 .padding(.top, 18)
@@ -1521,7 +1836,7 @@ struct PlayerScreen: View {
 
     /// Paused with the controls up and nothing else open.
     private var pausedDim: Bool {
-        model.isPaused && model.error == nil && showControls && !showEpisodes && !showSubtitles && !showSources && !showSpeed && !showInfo
+        model.isPaused && model.error == nil && showControls && !showEpisodes && !showSubtitles && !showSources && !showSpeed && !showDisplay && !showInfo && !showParty
     }
 
     /// Dims the frozen frame with one flat gradient. A real blur would have to snapshot the video surface and
@@ -1550,6 +1865,7 @@ struct PlayerScreen: View {
     /// Logo is per show, so it is fetched once and kept across episode changes. Downsampled and cached by ImagePipeline.
     private func loadPausedLogo() async {
         pausedLogo = nil
+        guard !current.item.id.isEmpty else { return }
         let item = current.item
         var url = current.logo
         if url == nil { url = await LogoResolver.shared.logo(for: item) }
@@ -1560,10 +1876,10 @@ struct PlayerScreen: View {
     private func errorCard(_ message: String) -> some View {
         VStack(spacing: 14) {
             Image(systemName: "exclamationmark.triangle.fill").font(.largeTitle).foregroundStyle(.yellow)
-            Text("Couldn't play this source").font(.headline)
-            Text(message).font(.footnote).multilineTextAlignment(.center).textSelection(.enabled)
+            Text("Couldn't play this source").font(.archivo(.headline))
+            Text(message).font(.archivo(.footnote)).multilineTextAlignment(.center).textSelection(.enabled)
             Text("The link may have expired or the server may be refusing the request. Try another source, or open this one in another player.")
-                .font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                .font(.archivo(.caption)).foregroundStyle(.secondary).multilineTextAlignment(.center)
             HStack {
                 Button("Open in VLC") { open("vlc-x-callback://x-callback-url/stream?url=") }
                 Button("Open in Infuse") { open("infuse://x-callback-url/play?url=") }
@@ -1580,33 +1896,397 @@ struct PlayerScreen: View {
 
     private func begin() async {
         model.configure(defaultSubtitleLanguage: subLang == "off" ? nil : subLang)
-        await model.start(current, resume: resumePoint(for: current))
+        model.configure(defaultAudioLanguage: ["", "auto", "off"].contains(audioLang) ? nil : audioLang)
+        attachParty()
+        // A guest's source comes from the room (see loadRoomSource), so the player waits for that here.
+        if partyGuest { return }
+        // Pear.pair: the resume point should be the account's. Waits a couple of seconds at most; the launch screen covers it.
+        await PairSync.shared.freshen()
+        history.reload()
+        let resume = resumePoint(for: current)
+        hostAdapter?.loadSource(from: current, resumeAt: resume)
+        await model.start(current, resume: resume)
+        presenceFloor = resume ?? 0
         scheduleHide()
     }
 
+    // MARK: Watch party
+
+    private var party: PartySession { PartySession.shared }
+
+    /// A guest follows the room. The host drives it, but only while this device is hosting a party.
+    private func attachParty() {
+        if partyGuest {
+            let guest = PartyGuestAdapter(model: model)
+            guest.loadSource = { source, at in await self.loadRoomSource(source, at: at) }
+            guest.attach()
+            guestAdapter = guest
+        } else if party.code != nil && party.isHost {
+            let host = PartyHostAdapter(model: model)
+            host.attach()
+            hostAdapter = host
+        }
+    }
+
+    /// Lets go of the party when the player goes away. A host who closes the player pauses the room; the party stays open.
+    private func detachParty() {
+        hostAdapter?.leavePlayer()
+        hostAdapter = nil
+        guestAdapter?.loadSource = nil
+        guestAdapter?.detach()
+        guestAdapter = nil
+    }
+
+    /// Opens the room's source through this device's own add-ons, at the room's position. False when nothing plays here.
+    private func loadRoomSource(_ source: PartySource, at position: Double) async -> Bool {
+        switch await PartySourceResolver.resolve(source, addons: store.enabledAddons, pins: pins) {
+        case .unplayable(let reason):
+            partyReason = reason
+            return false
+        case .found(let request, let chip):
+            partyReason = nil
+            partyChip = chip
+            save()
+            let replacing = model.engine != nil
+            current = request
+            scrobbled = false
+            await model.start(request, resume: position, replacing: replacing, exact: true)
+            scheduleHide()
+            return true
+        }
+    }
+
+    /// A guest's "Your source" line: which add-on's stream is playing. Tapping it opens the sources, and the room's position is kept.
+    @ViewBuilder private var guestSourceLine: some View {
+        if let chip = partyChip {
+            Button { openSources() } label: {
+                Label("Your source: \(chip)", systemImage: "rectangle.stack")
+                    .font(.archivo(.footnote, weight: .semibold)).lineLimit(1)
+                    .padding(.horizontal, 12).padding(.vertical, 7)
+                    .background(.black.opacity(0.35), in: Capsule())
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
+    /// A guest with nothing to play yet: the room has no title, the title is opening, or no source exists on this device.
+    private var partyWaiting: Bool {
+        guard partyGuest, model.error == nil else { return false }
+        if case .ended = party.phase { return true }
+        if model.isPlaying { return false }
+        if party.state?.source == nil { return true }
+        return guestAdapter?.sourceStatus == .unavailable
+    }
+
+    private var partyWaitingText: String {
+        if case .connecting = party.phase { return "Joining the party…" }
+        if case .reconnecting = party.phase { return "Reconnecting to the party…" }
+        if guestAdapter?.sourceStatus == .resolving { return "Opening the host's title…" }
+        return "Host is choosing…"
+    }
+
+    private var partyWaitingCard: some View {
+        VStack(spacing: 14) {
+            if case .ended = party.phase {
+                Image(systemName: "person.2.slash").font(.largeTitle)
+                Text(party.notice ?? "The party has ended.").font(.archivo(.headline)).multilineTextAlignment(.center)
+            } else if guestAdapter?.sourceStatus == .unavailable {
+                Image(systemName: "questionmark.folder").font(.largeTitle).foregroundStyle(.yellow)
+                Text("No source on your device").font(.archivo(.headline))
+                Text(partyReason ?? "Nothing playable for this title here.")
+                    .font(.archivo(.footnote)).multilineTextAlignment(.center).foregroundStyle(.white.opacity(0.7))
+                HStack(spacing: 12) {
+                    Button("Pick a source") { openSources() }.buttonStyle(.borderedProminent)
+                    Button("Try again") { guestAdapter?.retrySource() }.buttonStyle(.bordered)
+                }
+            } else {
+                ProgressView().controlSize(.large).tint(.white)
+                Text(partyWaitingText).font(.archivo(.headline))
+            }
+            Button("Leave party") { close() }.buttonStyle(.bordered)
+        }
+        .foregroundStyle(.white)
+        .padding(24)
+        .frame(maxWidth: 360)
+        .background(.black.opacity(0.88), in: RoundedRectangle(cornerRadius: 26, style: .continuous))
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color.black.ignoresSafeArea())
+    }
+
+    private var partyPanel: some View {
+        HStack(spacing: 0) {
+            Spacer(minLength: 0)
+            PartyRoomPanel(adapter: hostAdapter, glass: glass,
+                           onWatch: { watchSuggestion($0) },
+                           onLeave: { leaveParty() },
+                           onClose: { closeParty() })
+                .padding(.vertical, 10).padding(.trailing, 10)
+        }
+    }
+
+    private func openParty() {
+        hideTask?.cancel()
+        withAnimation(.snappy(duration: 0.3)) {
+            showParty = true; showSources = false; showSubtitles = false; showEpisodes = false; showSpeed = false; showDisplay = false; showInfo = false
+            showControls = true
+        }
+    }
+
+    private func closeParty() {
+        withAnimation(.snappy(duration: 0.3)) { showParty = false }
+        scheduleHide()
+    }
+
+    /// A guest leaves the party and closes the player. The host ends the party for everyone.
+    private func leaveParty() {
+        if partyGuest { party.leave(); close() } else { party.end(); closeParty() }
+    }
+
+    /// The host picked a suggestion: the player closes (the room pauses while the host chooses) and that title's page opens.
+    private func watchSuggestion(_ item: MetaPreview) {
+        hostAdapter?.leavePlayer()
+        hostAdapter = nil
+        close()
+        Task {
+            try? await Task.sleep(for: .milliseconds(700))
+            PartyRouter.shared.openTitle = item
+        }
+    }
+
     private func resumePoint(for r: PlayRequest) -> Double? {
+        if r.isLive { return nil }
+        // Another device is playing this very episode: start where it is now. Its saved position can lag by up to a minute.
+        if let live = PresenceService.shared.livePosition(titleID: r.item.id, season: r.season, episode: r.episode), live > 30 {
+            return live
+        }
         if let e = history.entry(for: r.item.id), e.key == r.key, e.position > 30, !e.isFinished { return e.position }
         return nil
     }
 
+    // MARK: Keyboard
+
+    private var anyPanelOpen: Bool {
+        showEpisodes || showSubtitles || showSources || showSpeed || showDisplay || showInfo || showParty || showVolume || pillExpanded
+    }
+
+    private var keyActions: PlayerKeyActions {
+        PlayerKeyActions(
+            togglePlay: { keyTogglePlay() },
+            seek: { delta in keySeek(delta) },
+            volume: { delta in keyVolume(delta) },
+            mute: { keyMute() },
+            subtitles: { keySubtitles() },
+            nextEpisode: {
+                guard nextEp != nil else { return }
+                keyTouch()
+                playNext()
+            },
+            escape: { keyEscape() },
+            enabled: { !launching && model.error == nil }
+        )
+    }
+
+    /// Any key press brings the controls back and restarts their auto-hide countdown.
+    private func keyTouch() {
+        showControls = true
+        scheduleHide()
+    }
+
+    private func keyTogglePlay() {
+        keyTouch()
+        togglePlayOrRestart()
+    }
+
+    /// Play / pause, restarting from the start when the previous playback reached the end.
+    private func togglePlayOrRestart() {
+        if model.didEnd {
+            Task { await model.seek(to: 0); model.togglePlay() }
+        } else {
+            model.togglePlay()
+        }
+    }
+
+    /// Pointer click on the video: close a panel if one is open, otherwise play / pause. Never toggles the controls.
+    private func pointerClick() {
+        guard !launching, model.error == nil else { return }
+        if !InputState.shared.pointerActive { InputState.shared.pointerActive = true }
+        if closeTopPanel() { return }
+        togglePlayOrRestart()
+    }
+
+    /// Pointer moved over the video: the controls come back and their hide timer restarts.
+    private func pointerMoved() {
+        guard !launching, model.error == nil else { return }
+        if !InputState.shared.pointerActive { InputState.shared.pointerActive = true }
+        showControls = true
+        scheduleHide()
+    }
+
+    // MARK: Media keys
+
+    /// Media keys and the lock screen only reach an app whose audio session is a playback session. Set it only when it
+    /// isn't one already, so a session the engine configured itself is left alone.
+    private func activatePlaybackSession() {
+        let session = AVAudioSession.sharedInstance()
+        guard session.category != .playback else { return }
+        do {
+            try session.setCategory(.playback, mode: .moviePlayback)
+            try session.setActive(true)
+        } catch {
+            // Playback still works without it. Only the media keys and the lock screen are affected.
+        }
+    }
+
+    private func installRemoteCommands() {
+        removeRemoteCommands()
+        let center = MPRemoteCommandCenter.shared()
+        center.skipForwardCommand.preferredIntervals = [NSNumber(value: 10)]
+        center.skipBackwardCommand.preferredIntervals = [NSNumber(value: 10)]
+        for command in [center.playCommand, center.pauseCommand, center.togglePlayPauseCommand, center.skipForwardCommand,
+                        center.skipBackwardCommand, center.changePlaybackPositionCommand, center.nextTrackCommand,
+                        center.previousTrackCommand] {
+            command.isEnabled = true
+        }
+        remoteTokens = [
+            center.playCommand.addTarget { _ in remote { if !model.isPlaying { togglePlayOrRestart() } } },
+            center.pauseCommand.addTarget { _ in remote { if model.isPlaying { model.togglePlay() } } },
+            center.togglePlayPauseCommand.addTarget { _ in remote { togglePlayOrRestart() } },
+            center.skipForwardCommand.addTarget { _ in remote { model.skip(by: 10) } },
+            center.skipBackwardCommand.addTarget { _ in remote { model.skip(by: -10) } },
+            center.changePlaybackPositionCommand.addTarget { event in
+                guard let e = event as? MPChangePlaybackPositionCommandEvent else { return .commandFailed }
+                let target: Double = e.positionTime
+                return remote { _ = Task { await model.seek(to: target) } }
+            },
+            // Next: the next episode when there is one, otherwise a 10 s skip. Previous has no earlier episode to go to,
+            // so it restarts the current one.
+            center.nextTrackCommand.addTarget { _ in remote { if nextEp != nil { playNext() } else { model.skip(by: 10) } } },
+            center.previousTrackCommand.addTarget { _ in remote { _ = Task { await model.seek(to: 0) } } }
+        ]
+    }
+
+    private func removeRemoteCommands() {
+        guard !remoteTokens.isEmpty else { return }
+        let center = MPRemoteCommandCenter.shared()
+        for token in remoteTokens {
+            center.playCommand.removeTarget(token)
+            center.pauseCommand.removeTarget(token)
+            center.togglePlayPauseCommand.removeTarget(token)
+            center.skipForwardCommand.removeTarget(token)
+            center.skipBackwardCommand.removeTarget(token)
+            center.changePlaybackPositionCommand.removeTarget(token)
+            center.nextTrackCommand.removeTarget(token)
+            center.previousTrackCommand.removeTarget(token)
+        }
+        remoteTokens.removeAll()
+    }
+
+    private func remote(_ action: @escaping @MainActor () -> Void) -> MPRemoteCommandHandlerStatus {
+        Task { @MainActor in
+            guard !launching, model.error == nil else { return }
+            action()
+        }
+        return .success
+    }
+
+    private func keySeek(_ delta: Double) {
+        keyTouch()
+        model.skip(by: delta)
+    }
+
+    private func keyVolume(_ delta: Double) {
+        keyTouch()
+        adjustVolume(by: delta)
+    }
+
+    private func keyMute() {
+        keyTouch()
+        volume.toggleMute()
+    }
+
+    private func keySubtitles() {
+        keyTouch()
+        toggleSubtitles()
+    }
+
+    private func keyEscape() {
+        if closeTopPanel() { return }
+        close()
+    }
+
+    /// Keyboard volume. iOS hides its own HUD while `SystemVolumeHost` is mounted, so every step flashes the level
+    /// and, when the controls are up, opens the volume pill for a visible slider.
+    private func adjustVolume(by delta: Double) {
+        let next: Double = min(max(Double(volume.level) + delta, 0), 1)
+        if showControls && !showVolume { toggleVolume() }
+        volume.set(Float(next))
+    }
+
+    /// Closes the topmost open panel without touching the controls or their hide timer.
+    @discardableResult
+    private func closeTopPanel() -> Bool {
+        if showEpisodes {
+            withAnimation(.snappy(duration: 0.3)) { showEpisodes = false }
+            return true
+        }
+        if showParty {
+            withAnimation(.snappy(duration: 0.3)) { showParty = false }
+            return true
+        }
+        if showSubtitles {
+            withAnimation(.snappy(duration: 0.3)) { showSubtitles = false }
+            return true
+        }
+        if showSources {
+            withAnimation(.snappy(duration: 0.3)) { showSources = false }
+            return true
+        }
+        if showSpeed {
+            withAnimation(.snappy(duration: 0.3)) { showSpeed = false }
+            return true
+        }
+        if showDisplay {
+            withAnimation(.snappy(duration: 0.3)) { showDisplay = false }
+            return true
+        }
+        if showInfo {
+            withAnimation(.snappy(duration: 0.3)) { showInfo = false }
+            return true
+        }
+        if showVolume {
+            volumeTask?.cancel()
+            volumeDragging = false
+            volume.isAdjusting = false
+            withAnimation(.snappy(duration: 0.3)) { showVolume = false }
+            return true
+        }
+        if pillExpanded {
+            pillTask?.cancel()
+            withAnimation(.snappy(duration: 0.3)) { pillExpanded = false }
+            return true
+        }
+        return false
+    }
+
     private func tapBackground() {
-        if showEpisodes { closeEpisodes(); return }
-        if showSubtitles { closeSubtitles(); return }
-        if showSources { closeSources(); return }
-        if showSpeed { closeSpeed(); return }
-        if showInfo { closeInfo(); return }
-        if showVolume { closeVolume(); return }
-        if pillExpanded { foldPill(); scheduleHide(); return }
+        let restoresControls = showEpisodes || showSubtitles || showSources || showInfo
+        if closeTopPanel() {
+            if restoresControls {
+                withAnimation(.snappy(duration: 0.3)) { showControls = true }
+            }
+            scheduleHide()
+            return
+        }
         withAnimation(.easeInOut(duration: 0.2)) { showControls.toggle() }
         if showControls { scheduleHide() }
     }
 
     private func scheduleHide() {
         hideTask?.cancel()
-        guard model.isPlaying, !pip.isActive else { return }
+        guard model.isPlaying, !pip.isActive, !controlsHovered else { return }
         hideTask = Task {
             try? await Task.sleep(for: .seconds(3.5))
-            guard !Task.isCancelled, !model.playhead.scrubbing, !showEpisodes, !showSubtitles, !showSources, !showSpeed, !showVolume, !pillExpanded, !showInfo else { return }
+            guard !Task.isCancelled, !controlsHovered, !model.playhead.scrubbing, !showEpisodes, !showSubtitles, !showSources, !showSpeed, !showDisplay, !showVolume, !pillExpanded, !showInfo, !showParty else { return }
             withAnimation(.easeInOut(duration: 0.25)) { showControls = false }
         }
     }
@@ -1620,6 +2300,21 @@ struct PlayerScreen: View {
         lastTick = now
     }
 
+    /// Tells the account what this device is playing ("currently watching"). Not for a watch-party guest, who follows a room.
+    /// Nothing goes out before the start is known and reached, or while the length is unknown.
+    private func sendPresence(paused: Bool) {
+        guard !partyGuest, !current.isLive, !closing, let floor = presenceFloor else { return }
+        let p = model.playhead.position, d = model.playhead.duration
+        guard d > 0, p > 0 else { return }
+        if floor > 0 {
+            guard p + 2 >= floor else { return }
+            presenceFloor = 0
+        }
+        PresenceService.shared.beat(item: current.item, key: current.key, season: current.season, episode: current.episode,
+                                    episodeTitle: current.episodeTitle, thumb: current.thumb?.absoluteString,
+                                    position: p, duration: d, paused: paused)
+    }
+
     /// Keeps the screen awake only while something is actually playing: a paused or failed player lets the
     /// auto-lock timer run, instead of holding the display on indefinitely.
     private func updateIdleTimer() {
@@ -1628,6 +2323,7 @@ struct PlayerScreen: View {
 
     /// `isFinal: false` is the periodic save during playback (storage only, no UI churn behind the player).
     private func save(isFinal: Bool = true) {
+        guard !current.isLive else { return }     // live TV never lands in Continue Watching
         let p = model.playhead.position, d = model.playhead.duration
         guard d > 0, p > 0 else { return }
         if isFinal {
@@ -1649,14 +2345,17 @@ struct PlayerScreen: View {
         logPlayTime()
         watchLog.flush()
         save()
+        // Leaving the episode (a close or a switch): the other devices stop showing it as playing.
+        PresenceService.shared.stop()
         let d = model.playhead.duration
-        if d > 0, libraryPrefs.usesSimkl(simkl) { simkl.scrobble("stop", current, progress: model.playhead.position / d * 100) }
+        if d > 0, !current.isLive, libraryPrefs.usesSimkl(simkl) { simkl.scrobble("stop", current, progress: model.playhead.position / d * 100) }
     }
 
     /// X button. Dismisses first so it always responds instantly, then tears the engine down a moment later.
     private func close() {
         guard !closing else { return }
         closing = true
+        if partyGuest { party.leave() }
         finalizeCurrent()
         let m = model
         onClose()
@@ -1683,6 +2382,7 @@ private struct SeekBar: View {
     var onScrubStart: () -> Void = {}
     let onCommit: (Double) -> Void
     @State private var dragValue: Double?
+    @State private var hoverX: CGFloat?
 
     private var shown: Double { dragValue ?? playhead.position }
 
@@ -1699,6 +2399,8 @@ private struct SeekBar: View {
                 let bufFrac = min(max(max(playhead.buffered, playhead.position) / dur, 0), 1)
                 let h: CGFloat = active ? 20 : 12
                 let knob: CGFloat = 30
+                let hoverFrac: CGFloat? = hoverX.map { min(max($0 / w, 0), 1) }
+                let bubbleX: CGFloat? = hoverFrac.map { min(max(w * $0, 28), max(w - 28, 28)) }
                 ZStack(alignment: .leading) {
                     Capsule().fill(Color.clear).frame(height: h)
                         .modifier(GlassCapsule(on: glass))
@@ -1722,6 +2424,17 @@ private struct SeekBar: View {
                         .scaleEffect(active ? 1 : 0.4)
                         .opacity(active ? 1 : 0)
                         .allowsHitTesting(false)
+                    if let f = hoverFrac, let bx = bubbleX {
+                        Text(Fmt.clock(Double(f) * dur))
+                            .font(.archivo(.caption))
+                            .monospacedDigit()
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 8).padding(.vertical, 4)
+                            .background(Color.black.opacity(0.6), in: Capsule())
+                            .fixedSize()
+                            .position(x: bx, y: -18)
+                            .allowsHitTesting(false)
+                    }
                 }
                 .frame(maxHeight: .infinity)
                 .contentShape(Rectangle())
@@ -1738,12 +2451,21 @@ private struct SeekBar: View {
                             onCommit(v)
                         }
                 )
+                .onContinuousHover { phase in
+                    switch phase {
+                    case .active(let p): hoverX = p.x
+                    case .ended: hoverX = nil
+                    }
+                }
+                #if os(macOS)
+                .pointerStyle(.link)
+                #endif
                 .animation(.snappy(duration: 0.18), value: active)
             }
             .frame(height: 40)
             Text("-" + Fmt.clock(max(dur - shown, 0))).frame(width: 62, alignment: .trailing)
         }
-        .font(.system(size: 14, weight: .semibold).monospacedDigit())
+        .font(.archivo(size: 14, weight: .semibold).monospacedDigit())
         .foregroundStyle(.white.opacity(0.85))
     }
 }
@@ -1802,7 +2524,7 @@ private struct SkipOverlay: View {
                     if let t = c.target { onSeek(t) } else { onNext() }
                 } label: {
                     Label(c.title, systemImage: c.symbol)
-                        .font(.system(size: 17, weight: .semibold)).foregroundStyle(.white)
+                        .font(.archivo(size: 17, weight: .semibold)).foregroundStyle(.white)
                         .padding(.horizontal, 22).frame(height: 48)
                         .modifier(GlassCapsule(on: glass))
                         .contentShape(Capsule())
@@ -1857,7 +2579,7 @@ private struct EpisodePanel: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Text(showName).font(.system(size: 22, weight: .bold)).lineLimit(1)
+                Text(showName).font(.archivo(size: 22, weight: .bold)).lineLimit(1)
                 Spacer()
                 Button(action: onClose) {
                     Image(systemName: "chevron.down").font(.system(size: 13, weight: .bold))
@@ -1865,6 +2587,10 @@ private struct EpisodePanel: View {
                         .padding(6).contentShape(Rectangle())
                 }
                 .buttonStyle(PressableStyle())
+                .hoverEffect(.highlight)
+                #if os(macOS)
+                .pointerStyle(.link)
+                #endif
             }
             .padding(.horizontal, 24)
 
@@ -1892,7 +2618,7 @@ private struct EpisodePanel: View {
             HStack(spacing: 8) {
                 ForEach(provider.seasons) { s in
                     Button { season = s.id } label: {
-                        Text(s.title).font(.system(size: 16, weight: .semibold))
+                        Text(s.title).font(.archivo(size: 16, weight: .semibold))
                             .padding(.horizontal, 16).padding(.vertical, 8)
                             .foregroundStyle(s.id == season ? theme.onAccent : Color.white)
                             .background(s.id == season ? theme.accent : Color.white.opacity(0.14), in: Capsule())
@@ -1915,7 +2641,7 @@ private struct EpisodePanel: View {
                     ForEach(episodes) { ep in card(ep).id(ep.id) }
                     if !loading && episodes.isEmpty {
                         Text("No episode list available for this season")
-                            .font(.subheadline).foregroundStyle(.white.opacity(0.7)).frame(height: cardHeight)
+                            .font(.archivo(.subheadline)).foregroundStyle(.white.opacity(0.7)).frame(height: cardHeight)
                     }
                 }
                 .padding(.horizontal, 24)
@@ -1937,13 +2663,13 @@ private struct EpisodePanel: View {
                     .frame(width: cardWidth, height: cardHeight)
                     .overlay { LinearGradient(colors: [.clear, .black.opacity(0.5)], startPoint: .center, endPoint: .bottom) }
                     .overlay(alignment: .bottomLeading) {
-                        Text("E\(ep.id)").font(.system(size: 13, weight: .bold))
+                        Text("E\(ep.id)").font(.archivo(size: 13, weight: .bold))
                             .padding(.horizontal, 7).padding(.vertical, 3)
                             .background(.black.opacity(0.6), in: Capsule()).padding(8)
                     }
                     .overlay(alignment: .topTrailing) {
                         if isCurrent {
-                            Label("Playing", systemImage: "waveform").font(.system(size: 13, weight: .bold))
+                            Label("Playing", systemImage: "waveform").font(.archivo(size: 13, weight: .bold))
                                 .foregroundStyle(theme.onAccent)
                                 .padding(.horizontal, 8).padding(.vertical, 4)
                                 .background(theme.accent, in: Capsule()).padding(8)
@@ -1956,9 +2682,9 @@ private struct EpisodePanel: View {
                     }
                     .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                     .selectionRing(isCurrent, radius: 12)
-                Text(ep.name).font(.system(size: 16, weight: .semibold)).lineLimit(1)
+                Text(ep.name).font(.archivo(size: 16, weight: .semibold)).lineLimit(1)
                     .frame(width: cardWidth, alignment: .leading)
-                Text(extras.isEmpty ? " " : extras).font(.system(size: 13))
+                Text(extras.isEmpty ? " " : extras).font(.archivo(size: 13))
                     .foregroundStyle(.white.opacity(0.65)).lineLimit(1)
             }
         }

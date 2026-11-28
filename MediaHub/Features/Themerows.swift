@@ -258,16 +258,18 @@ struct ThemeCarousel: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text(row.title).font(.title2.bold()).padding(.horizontal, 16)
+            Text(row.title).font(.archivo(.title2, weight: .bold)).padding(.horizontal, 16)
             ScrollView(.horizontal) {
                 LazyHStack(spacing: 14) {
                     ForEach(row.items) { ThemeCard(entry: $0) }
                 }
                 .scrollTargetLayout()
+                .pointerDragScroll()
             }
             .contentMargins(.horizontal, 16, for: .scrollContent)
             .scrollTargetBehavior(.viewAligned)
             .scrollIndicators(.hidden)
+            .reportsRowDrag(id: row.id)
         }
     }
 }
@@ -292,7 +294,7 @@ private struct ThemeCard: View {
         NavigationLink(value: item) {
             Color.clear
                 .aspectRatio(4.0 / 5.0, contentMode: .fit)
-                .containerRelativeFrame(.horizontal) { w, _ in wide ? 270 : min(w - 56, 440) }
+                .containerRelativeFrame(.horizontal) { w, _ in wide ? 240 * 1.33 : min(w - 56, 440) }
                 .overlay { RotatingArtwork(item: item, kind: .hero(wide: false), size: 440) }
                 .overlay {
                     LinearGradient(stops: [.init(color: .clear, location: 0.4), .init(color: .black.opacity(0.85), location: 1)],
@@ -301,6 +303,8 @@ private struct ThemeCard: View {
                 .overlay(alignment: .bottomLeading) { info }
                 .clipShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
                 .overlay { RoundedRectangle(cornerRadius: 28, style: .continuous).strokeBorder(.white.opacity(0.15), lineWidth: 1) }
+                .contentShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
+                .hoverEffect(.lift)
         }
         .buttonStyle(PressableStyle())
         .posterContextMenu(item)
@@ -309,17 +313,17 @@ private struct ThemeCard: View {
     private var info: some View {
         VStack(alignment: .leading, spacing: 10) {
             if let tag {
-                Text(tag).font(.subheadline.weight(.semibold))
+                Text(tag).font(.archivo(.subheadline, weight: .semibold))
                     .padding(.horizontal, 14).padding(.vertical, 7)
                     .background(.black.opacity(0.35), in: Capsule())
                     .overlay(Capsule().strokeBorder(.white.opacity(0.25), lineWidth: 1))
             }
-            TitleArt(item: item, maxWidth: 260, maxHeight: 72, font: .system(size: 30, weight: .heavy, design: .rounded))
+            TitleArt(item: item, maxWidth: 260, maxHeight: 72, font: .archivo(size: 30, weight: .heavy))
             HStack(spacing: 8) {
                 Image(systemName: item.type == "series" ? "tv" : "film")
                     .font(.system(size: 12, weight: .bold))
                     .frame(width: 26, height: 26).background(.black.opacity(0.35), in: Circle())
-                Text(caption).font(.subheadline.weight(.medium)).lineLimit(1)
+                Text(caption).font(.archivo(.subheadline, weight: .medium)).lineLimit(1)
             }
         }
         .foregroundStyle(.white)

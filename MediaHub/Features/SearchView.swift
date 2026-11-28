@@ -1,4 +1,5 @@
 import SwiftUI
+import Foundation
 
 @MainActor @Observable
 final class SearchModel {
@@ -18,7 +19,7 @@ final class SearchModel {
         isSearching = true
 
         var jobs: [(Addon, AddonManifest.CatalogDef)] = []
-        for a in addons { for c in a.manifest.catalogs ?? [] where c.isSearchable { jobs.append((a, c)) } }
+        for a in addons { for c in a.manifest.catalogs ?? [] where c.isSearchable && !c.isLive { jobs.append((a, c)) } }
         jobs = Array(jobs.prefix(6))
         // TMDB doesn't wait for the add-ons: it starts now and the two finish in parallel.
         async let tmdbResults = TMDBClient.shared.search(q)
@@ -64,9 +65,12 @@ final class SearchModel {
 struct SearchView: View {
     @Environment(AddonStore.self) private var store
     @Environment(ContentPrefs.self) private var contentPrefs
+    @Environment(ShellNav.self) private var shellNav
     @State private var query = ""
     @State private var scope: Scope = .all
     @State private var model = SearchModel()
+    @State private var commands = AppCommands.shared
+    @FocusState private var searchFocused: Bool
     private let columns = [GridItem(.adaptive(minimum: 104, maximum: 160), spacing: 12, alignment: .top)]
 
     enum Scope: String, CaseIterable, Identifiable {
@@ -78,7 +82,7 @@ struct SearchView: View {
     private var showShows: Bool { scope != .movies && !model.shows.isEmpty }
 
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: shellNav.binding(for: .search)) {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 26) {
                     if showMovies { section("Movies", symbol: "film", items: model.movies) }
@@ -88,6 +92,7 @@ struct SearchView: View {
                 .animation(.smooth(duration: 0.3), value: model.results.count)
             }
             .scrollDismissesKeyboard(.interactively)
+            .collapsesSidebarOnScroll()
             .overlay {
                 if query.trimmingCharacters(in: .whitespaces).count < 2 {
                     ContentUnavailableView("Search", systemImage: "magnifyingglass",
@@ -99,13 +104,15 @@ struct SearchView: View {
             }
             .navigationTitle("Search")
             .profileToolbar()
-            .navigationDestination(for: MetaPreview.self) { DetailView(item: $0) }
-            .navigationDestination(for: CatalogRow.self) { CatalogGridView(row: $0) }
+            .shellDestinations()
         }
         .searchable(text: $query, prompt: "Movies and shows")
         .searchScopes($scope) {
             ForEach(Scope.allCases) { Text($0.rawValue).tag($0) }
         }
+        .searchFocused($searchFocused)
+        .onChange(of: commands.searchFocusTick) { _, _ in focusSearch() }
+        .onAppear { if commands.pendingSearchFocus { focusSearch() } }
         .task(id: query + "|" + (contentPrefs.rules.filterSearch ? contentPrefs.rules.categoryKey : "")) {
             // Debounce: only the last keystroke in a 350 ms window hits the network.
             try? await Task.sleep(for: .milliseconds(350))
@@ -114,12 +121,18 @@ struct SearchView: View {
         }
     }
 
+    /// ⌘F arrives before the field exists when the Search tab was not mounted; one run-loop hop lets it appear.
+    private func focusSearch() {
+        commands.pendingSearchFocus = false
+        DispatchQueue.main.async { searchFocused = true }
+    }
+
     private func section(_ title: String, symbol: String, items: [MetaPreview]) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 8) {
                 Image(systemName: symbol).font(.system(size: 15, weight: .bold)).foregroundStyle(.tint)
-                Text(title).font(.title3.bold())
-                Text("\(items.count)").font(.subheadline.weight(.medium)).foregroundStyle(.secondary)
+                Text(title).font(.archivo(.title3, weight: .bold))
+                Text("\(items.count)").font(.archivo(.subheadline, weight: .medium)).foregroundStyle(.secondary)
             }
             .padding(.horizontal, 16)
             LazyVGrid(columns: columns, spacing: 18) {

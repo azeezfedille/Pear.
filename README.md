@@ -2,11 +2,13 @@
 
 **Your whole watch life in one native iOS app.**
 
+> **Also on desktop and Android.** Pear. has companion apps for desktop and Android, built in Kotlin with the same design language: Liquid Glass styling and the same focus on smooth, light performance. Find them in the [Kotlin repository](REPLACE_WITH_KOTLIN_REPO_URL).
+
 Pear. brings your library, your watch history, your Stremio add-ons, your Jellyfin and Plex servers and an optional peer-to-peer engine into a single app. It plays everything in a hardware-accelerated native player, wrapped in an iOS 26 Liquid Glass interface that goes easy on your battery.
 
-It's pure SwiftUI: no web views, no cross-platform shell. It runs on iPhone and iPad, and each profile gets its own history, library and content rules.
+It's pure SwiftUI: no web views, no cross-platform shell. It runs on iPhone and iPad, and each profile gets its own history, library and content rules. It can also keep your devices in step with **Pear.pair** and play the same title together with friends in a **watch party**.
 
-> Pear. doesn't host, provide or index any media. Sources come only from the add-ons, servers and links you add yourself. Everything is saved per profile and stays on your device unless you connect a service.
+> Pear. doesn't host, provide or index any media. Sources come only from the add-ons, servers and links you add yourself. Everything is saved per profile and stays on your device unless you connect a service or sign in to Pear.pair.
 
 ## A note on AI assistance
 The app was created with the assistance of AI tools. They helped throughout the development. However the ideas and directions and decisions behind the app were human made, and the app went through multiple tests to confirm that it is up to standards. 
@@ -38,12 +40,18 @@ The app was created with the assistance of AI tools. They helped throughout the 
 | **Native iOS** | Swift and SwiftUI built for iOS 26, on iPhone and iPad |
 | **Native player on AetherEngine** | FFmpeg demuxing with VideoToolbox hardware decoding. MKV and nearly every audio codec at native-player battery cost |
 | **Liquid Glass interface** | System glass on the profile button, navigation and player controls, with a full-bleed hero and collapsing title pages |
+| **iPad layout** | A glass sidebar, a poster-panel Home that folds away as you scroll, and a full-window source picker |
 | **Battery-aware and smooth** | Animations stop when a page is hidden, and go static in Low Power Mode or when the phone runs hot |
 | **Integrations** | TMDB, TheTVDB, MDBList, Simkl, TheIntroDB and OpenSubtitles, with a TMDB key built in |
 | **Stremio add-ons** | Install any add-on, reorder them, pin sources. AIOMetadata gets its own catalogue picker |
-| **Peer-to-peer** | An embedded Rust torrent engine for streams, off by default, Wi-Fi-only option, and it only exists while a stream is playing |
+| **Peer-to-peer** | An embedded Rust torrent engine for streams, off by default, Wi-Fi-only option, and it only exists while a stream is open |
 | **Jellyfin and Plex** | Your own libraries are offered first, ahead of every add-on |
 | **Picture in Picture** | Opens automatically when you leave the app mid-video |
+| **Live TV and sports** | A Live page fed by your own Stremio add-ons, with its own TV and Sports views |
+| **Pear.pair (experimental)** | Keep profiles, history, library and progress in step across your devices, with no email or password |
+| **Watch party** | Play the same title together. Every guest streams it from their own add-ons, and no stream link is ever shared |
+| **Keyboard and pointer** | Shortcuts in the app and the player, a mouse or trackpad that scrolls and scrubs, and a tab bar you arrange yourself |
+| **In-app updates** | A card offers new releases, downloads them in the background and hands the IPA to your installer |
 | **Downloads** | Save movies, episodes or whole seasons to watch offline, with transfers that continue in the background |
 | **Profiles** | Up to eight, each with its own history, library, content filters and stats |
 
@@ -61,8 +69,12 @@ On top of that:
 - ±10 second skips, with rapid taps merged into a single seek so remote files don't rebuffer on every tap
 - A seek bar that shows how far ahead is buffered
 - Audio track switching, background audio, and automatic landscape for playback
+- A favourite audio language (Settings -> Playback) that is picked automatically when a file's tracks load. Commentary and descriptive tracks are used only when nothing else matches, and choosing a track by hand only changes that video
+- Video fit from the controls pill: Fit, Stretch, Zoom or Fill. It starts on Fit for every playback
+- Lock screen, Control Center and media-key controls, with the title, episode and progress shown as Now Playing
 - Autoplay for the next episode
-- A controls pill you arrange yourself: pin and reorder Speed, Episodes, Sources, Volume, Picture in Picture, Subtitles, Audio track and Next episode
+- A controls pill you arrange yourself: pin and reorder Speed, Episodes, Sources, Volume, Video fit, Picture in Picture, Subtitles, Audio track and Next episode
+- A loader that shows what a torrent is doing (finding peers, then peers, speed and progress) and a source info card whose episode still fades into the glass
 
 ### Skip intro, recap and credits
 
@@ -76,7 +88,24 @@ Subtitles come from the file or from OpenSubtitles, with no account or API key. 
 
 The interface is built for iOS 26. The profile avatar, navigation and player controls use system glass. Title pages have a collapsing hero with parallax, and the title shows as a clear logo when one exists. Episode cards are tinted from the colour of their own still. Pick an accent colour and the whole app follows it live. If a device ever struggles, glass controls can be switched off in one toggle.
 
-On iPad you get a sidebar layout with your profile, the main destinations and your add-on catalogues, and every page keeps its own navigation stack and scroll position. iPhone can use the same layout in landscape if you opt in.
+On iPad you get a sidebar layout with a poster-panel Home, and iPhone can use the same layout in landscape if you opt in. See **iPad layout** below.
+
+The app's typeface is Archivo, bundled with the app. **Built-in font** in Settings -> Appearance switches back to the system font everywhere.
+
+### iPad layout
+
+On iPad the app switches to a wide layout, borrowed from the desktop app, whenever there is room for it: full screen or a wide split view. Slide Over falls back to the tab bar. On iPhone it is opt-in, in landscape (Settings -> Appearance -> Landscape layout).
+
+- **Sidebar:** your profile and the time sit at the top, then Search and your four tabs as rows (the selected one is a white pill), then Continue Watching, your pinned titles and your add-on catalogues in one scrolling list. It comes in three styles, picked in Settings -> Appearance: **Liquid** floats over the page as glass, **Frosted** is a full-height blurred panel and **Flat** is a solid panel. It narrows to an icon-only strip when the window is small or you scroll. Long-press a poster and choose **Pin to Sidebar** to keep a title there (pins are kept per profile), and Recently Watched and Continue Watching each have a page of their own. Settings is added to the list when it isn't one of your four tabs.
+- **Home:** the day's featured titles fill a tall poster panel on the left, with the logo, rating, synopsis and a Details button, and the rows sit on the right. The panel rotates by itself, and a soft colour wash from the current poster sits behind the whole page.
+- **Folding poster:** scroll the rows down, or drag one sideways, and the poster panel folds away so the rows get the full width. Scroll back to the top or tap the edge button to bring it back.
+- **Edge to edge:** the Home poster and a title's poster draw beneath the glass sidebar. Every other page starts beside it, so nothing slides underneath.
+- **Title pages:** the source picker opens as a large glass panel over the whole window, sidebar included, with the title's art and episode on the left and the list of sources on the right. Episode cards and posters are larger.
+- **Profile:** tapping your profile in the sidebar opens a floating panel instead of a sheet.
+- **Navigation:** each tab and catalogue keeps its own navigation stack and scroll position, and Escape or ⌘[ goes back from any page, as it would with touch or a mouse.
+- **Resting animations:** pages that are hidden behind another page, a sheet or the poster fold stop animating.
+
+Settings -> About has a Developer switch, **iPad mode**, that draws the app in a virtual iPad-sized window on an iPhone. It's for layout testing only.
 
 ### Battery-aware
 
@@ -88,7 +117,7 @@ A lot of the app is built around keeping battery use low.
 - Images are downsampled to the size they're shown at. Each URL downloads once however many views want it, and downloads are cancelled when you scroll past.
 - Permanent facts like ids, genres and networks are cached on disk forever, so the radio isn't woken to ask again.
 - Download progress, the loader and the seek bar are all throttled to what you can actually see.
-- The P2P engine tears itself down on idle, background, memory pressure and network changes.
+- The P2P engine is released when you leave the stream, on a memory warning and as soon as the network is no longer allowed. A paused stream keeps its engine so it resumes instantly, and the pacer throttles the swarm to a trickle while it waits.
 
 ### Jellyfin and Plex
 
@@ -104,9 +133,66 @@ Swipe a source to **pin it to the top for that show**. Pear. remembers it and pr
 
 **AIOMetadata** support is built in. These add-ons can serve dozens of catalogues, so none are shown until you pick them on a dedicated screen. They then get Home rows, and their genres and title logos enrich Pear.'s themed rows.
 
-For torrent sources, Pear. has its own engine: a Rust core built on [librqbit](https://github.com/ikatson/rqbit). It's off by default, and when it's off torrent sources are hidden and nothing P2P starts. There's a Wi-Fi-only option that ends the stream the moment you leave an allowed network. The engine exists only while a P2P stream is playing. When it's paused it's kept briefly for an instant resume, then released and its cache deleted.
+For torrent sources, Pear. has its own engine: a Rust core built on [librqbit](https://github.com/ikatson/rqbit). It's off by default, and when it's off torrent sources are hidden and nothing P2P starts. There's a Wi-Fi-only option that ends the stream the moment you leave an allowed network. The engine exists only while a P2P stream is open. A paused, backgrounded or interrupted stream keeps its engine, so resuming is instant and the buffered pieces are still there. There is no idle timeout: the engine and its cache are released when you leave the stream, on a memory warning, or when the network is no longer allowed. When a source gives a file index (Torrentio does), the torrent starts on that file straight away instead of waiting for the metadata, and the engine announces to more trackers than before.
 
 > Torrent streams connect directly to other peers, so they can see your IP address. Use a VPN. Nothing runs until you play a P2P stream.
+>
+> In a watch party a torrent is shared only as the same release, never as a link, and a guest can play it only when peer-to-peer is on for them.
+
+### Live TV and sports
+
+The **Live** page lists live channels and matches from your Stremio add-ons. Any installed add-on that declares a `tv` catalogue (or an `events` / `sports` one) shows up there instead of on Home, with a **TV | Sports** switch, chips for each catalogue and its categories, search, and paging for long channel lists. A TV catalogue that offers a "Sports" category also appears under Sports.
+
+Tap a channel or match to see the streams your add-ons have for it, then play it in the same native player. Live viewing is never written to history, Continue Watching, your library, Simkl or presence, and there are no resume points, intro lookups or subtitle searches for it. Pear. ships no channels of its own: with no live add-on installed the page says so and links to Add-ons.
+
+### Customisable navigation bar
+
+Settings -> Navigation bar picks which four destinations sit in the tab bar and in what order, from Home, Explore, Library, Live, Downloads and Settings. Search stays on the right. Changes apply with Save, the sidebar on iPad follows the same order, and the choice is kept per device (it is included in a settings backup). If Settings isn't one of the four, it is in the profile sheet.
+
+### Keyboard, mouse and trackpad
+
+Pear. works with a hardware keyboard and a pointer (mouse or trackpad).
+
+- **Go menu:** ⌘1 to ⌘4 open the four tabs in the order you set, ⌘F opens Search, ⌘[ goes back and ⌘R reloads. Escape also goes back.
+- **Player keys:** Space or K plays and pauses, ← and → (or J and L) skip 10 seconds, Shift with an arrow skips 30, ↑ and ↓ change the volume, M mutes, C toggles subtitles and Shift+N plays the next episode.
+- **Player pointer:** a click plays or pauses, moving the pointer brings the controls back, and the wheel or trackpad changes the volume (vertical) or seeks (horizontal). Touch behaves as it always did.
+- **Click-drag scrolling:** with a mouse or trackpad you can click and drag any row or page to scroll it, like a finger.
+
+### Pear.pair (experimental)
+
+Pear.pair keeps your devices in step. There is no email and no password: an account is a recovery key that you keep safe.
+
+- **Make an account** from Settings -> Pear.pair. You get an account ID and a recovery key, and the key is shown only once.
+- **Add another device** with an 8-character pair code from a device that's already signed in (it works once and expires after five minutes), or with the account ID and recovery key.
+- **First sign-in on a device that already has data:** choose to merge (the newer record wins) or to replace this device's data with the account's.
+- **What syncs:** the profile list, watch history, libraries, playback position and watch time. Turn on **Sync settings** to share add-ons, API keys, subtitle and audio choices, appearance, playback settings and each profile's content filters. That switch is off by default.
+- **What doesn't:** the Simkl login, Pear.pair's own credentials, the P2P switch, glass controls, the landscape layout and your navigation bar.
+- **When:** edits go out a few seconds after you make them, playback position about once a minute and straight away on pause or close, and the app pulls changes every ten minutes. An edit made offline is sent when you're back online, even across a restart.
+- **Devices:** the list shows every device on the account, and you can remove one. Signing out keeps the data on this device. Deleting the account removes it from the server and from every device's sign-in, and each device keeps its own data.
+- **Free-plan limits:** if the service's daily quota runs out, sync pauses until 00:00 UTC and picks up again by itself.
+
+Choose where each profile's library lives in Settings -> Library: **On this device**, **Pear.pair** or **Simkl**. A Pear.pair library is the local library kept in step across your devices. Simkl can be imported into it one way, and nothing is ever sent to Simkl from it.
+
+> With Sync settings on, add-on addresses and API keys are stored on the Pear.pair server and are not end-to-end encrypted. Pear.pair is experimental: keep a backup of anything you can't lose.
+
+#### Currently watching
+
+When another device on your account is playing something, Home shows a card for it at the front of Continue Watching with a green badge naming the device. The position moves along while it plays. Tapping it opens the title at that episode, and the player starts at the live position. Presence is sent only while a device is playing (every 15 seconds, and at once on a pause) and is held in memory on the server. Live TV is never announced.
+
+### Watch party
+
+Watch party plays one title together. The host picks what plays, and each guest plays it on their own device with their own add-ons. The party shares a description of the title, never a stream link, so debrid links stay yours.
+
+- **Start or join** from Settings -> Watch party, from the card on the profile page, or from the **Watch Party** action on a poster. The host shares a six-character code, and guests enter it with a name. No account is needed.
+- **Finding the stream:** each guest's device picks the same add-on and release as the host's if it has it, then the same torrent (only with P2P on), then the guest's pinned source for the show, then the first playable stream from any add-on. The player says which source it chose and why when nothing matches.
+- **Staying in sync:** the room keeps one clock. A guest within 0.4 seconds is left alone, a small gap is closed by nudging the speed by 4%, and a gap over 2 seconds jumps to the room's position. Seeks and speed changes from the host reach everyone.
+- **Host controls:** lock the party so nobody new can join, approve guests' play and pause requests automatically or one by one, and see who is in the room and who has dropped offline.
+- **Guests** can ask the host to play or pause and can suggest a title from its page. The host opens a suggestion with **Watch this**.
+- **Connection:** a dropped connection is retried with a growing delay, and coming back to the app reconnects at once. A party ends when the host ends it, removes you, or leaves it paused for a long time.
+
+### Updates
+
+Pear. checks the GitHub releases a few seconds after launch and every six hours while it runs. A release counts as an update when its version number is higher than the app's and it has an IPA attached. A card then downloads the file in the background with a progress bar, and checks its SHA-256 when the release provides one. On a cellular or Low Data Mode connection it waits until you say so. **Update now** hands the IPA to the share sheet so you can pick LiveContainer, SideStore, Files or whichever app installs it, because iOS can't replace an app by itself. **Later** hides the card until the next launch. Nothing shows when you're up to date, offline, or a background download fails.
 
 ### Profiles
 
@@ -164,9 +250,9 @@ Home shows themed collections like "Small-Town Secrets" and "K-Drama Fever". The
 
 The Home hero is a carousel of trending movies and shows that changes daily. Explore has a Movies/Shows switch, genre chips, a year picker and sorting by Popular, Top rated or Newest. Titles can also rotate through alternate posters and backdrops.
 
-### Library, with or without Simkl
+### Library: this device, Pear.pair or Simkl
 
-Each profile chooses where its library lives. **On this device**, it keeps its own history and watch time and never contacts Simkl. With **Simkl**, your Simkl lists are the library and playback is scrobbled. Sync merges the two and never deletes anything on either side.
+Each profile chooses where its library lives. **On this device**, it keeps its own history and watch time and never contacts Simkl. With **Pear.pair**, that same library is kept in step across your devices, and Simkl can be imported into it one way. With **Simkl**, your Simkl lists are the library and playback is scrobbled. Sync merges the two and never deletes anything on either side.
 
 ## Everything else
 
@@ -191,12 +277,14 @@ Each profile chooses where its library lives. **On this device**, it keeps its o
 - Mark watched or unwatched for a title, a season or "everything up to here"
 
 **Settings and backup**
+- Settings is a menu of pages: Sync & sharing (Pear.pair, Watch party), Sources & content (Integrations, Add-ons, Content, Library), App (Appearance, Navigation bar, Playback, Peer-to-peer) and Data & info (Backup, About)
 - One Integrations screen for every service
-- Export and import as a file, or copy and paste through the clipboard as a fallback. It covers keys, add-ons, appearance, playback and subtitle settings, profiles, pinned sources and content settings, with watch history and libraries optional. The Simkl login is not included, and clipboard copies clear after five minutes
+- Export and import as a file, or copy and paste through the clipboard as a fallback. It covers keys, add-ons, appearance (including the font), navigation bar, playback, audio and subtitle settings, profiles, pinned sources and content settings, with watch history, libraries and sidebar pins optional. The Simkl and Pear.pair logins are not included, and clipboard copies clear after five minutes
+- About shows the version and the Developer **iPad mode** switch
 - Keychain storage with a sandbox fallback for sideloaded and containerised installs such as LiveContainer, so you aren't logged out on every launch
 
 **Little touches**
-- The launch animation, where the P turns into a face, winks and settles into the "pear." wordmark, with a looping version while a stream opens
+- The launch animation, where the P turns into a face, winks and settles into the "pear." wordmark, with a playful line under it that changes every launch, and a looping version while a stream opens
 - Optional network icons on posters and logos in place of title text
 - Portrait by default, with landscape unlocked for the player
 
@@ -218,7 +306,7 @@ xcodegen
 open MediaHub.xcodeproj
 ```
 
-Run it on an iOS 26 simulator or device. For an unsigned IPA, run the manual **Build IPA** workflow from the GitHub Actions tab. It builds the Rust core with a Cargo cache, runs XcodeGen, builds Release and uploads `MediaHub.ipa`.
+Run it on an iOS 26 simulator or device. For an unsigned IPA, run the manual **Build IPA** workflow from the GitHub Actions tab. It builds the Rust core with a Cargo cache (keyed on the Rust compiler version, so a runner update doesn't leave a stale cache behind), runs XcodeGen, builds Release and uploads `MediaHub.ipa`. The player engine is pinned to AetherEngine 7.13.0 in `project.yml`.
 
 | | |
 |---|---|
@@ -228,21 +316,36 @@ Run it on an iOS 26 simulator or device. For an unsigned IPA, run the manual **B
 | Deployment target | iOS 26.0 |
 | Devices | iPhone and iPad |
 
+### Releasing an update
+
+The in-app update card reads the releases of the repo set in `UpdateConfig.repo` (`MediaHub/Core/UpdateChecker.swift`). To ship one:
+
+1. Raise `MARKETING_VERSION` in `project.yml`. The app compares its own version with the release's.
+2. Publish a GitHub release whose tag is only the number, such as `0.1.1` or `0.1.1-Alpha`. A tag with a `v` in front isn't read as a version.
+3. Attach the IPA. A release without one is ignored, and a SHA-256 in the release is checked after the download.
+
+A release is newer than the pre-release of the same numbers (`0.1.1` is newer than `0.1.1-Alpha`).
+
 ## Code layout
 
 ```
 MediaHub/
-  MediaHubApp.swift   app entry, theme, root view
-  Core/               API clients, stores, models, caches, content rules
-  Features/           SwiftUI screens
+  MediaHubApp.swift   app entry, theme, root view, Go menu
+  Core/               API clients, stores, models, caches, content rules, navigation config, update checker
+  Features/           SwiftUI screens (Live, settings pages, sidebar, player input)
   Servers/            Jellyfin and Plex backends
   P2P/                Swift side of the torrent engine
+  Pair/               Pear.pair: account, sync, presence, synced settings
+  Party/              Watch party: protocol, session, drift control, host and guest players
+  Cloud/              Base URLs and the JSON client for the Pear cloud service
+  Resources/Fonts/    Archivo, registered at launch
 p2p-core/             Rust crate (librqbit + UniFFI)
+docs/                 Screenshots and the presence contract
 .github/workflows/    Build IPA
 project.yml           XcodeGen definition
 ```
 
-Jellyfin and Plex plug in as synthetic add-ons (`Addon.server`), so pins, filters, the player and Home need no special cases for them. TMDB lists come back as `tmdb:<id>` and the IMDb id is only resolved when you open a title, so a list costs one request instead of one per item. A new content category is a case in `ContentCategory` plus its TMDB genre ids, and a new themed row is an entry in `ThemeCatalog.all`.
+Jellyfin and Plex plug in as synthetic add-ons (`Addon.server`), so pins, filters, the player and Home need no special cases for them. Live TV needs no backend of its own: it recognises which installed add-ons declare a live catalogue (`LiveCatalogs`). Pear.pair and watch party both talk to one cloud service whose address is in `CloudConfig`, and `docs/PRESENCE_CONTRACT.md` describes the "currently watching" requests the app sends and expects. TMDB lists come back as `tmdb:<id>` and the IMDb id is only resolved when you open a title, so a list costs one request instead of one per item. A new content category is a case in `ContentCategory` plus its TMDB genre ids, and a new themed row is an entry in `ThemeCatalog.all`.
 
 ## Not done yet
 
@@ -251,11 +354,16 @@ Jellyfin and Plex plug in as synthetic add-ons (`Addon.server`), so pins, filter
 - Downloads need a plain HTTPS file link. Torrents and HLS playlists can't be downloaded
 - Jellyfin and Plex titles are matched by IMDb id, so a title without one won't be found
 - PiP isn't available for software-decoded AV1 and VP9
+- Pear.pair is experimental. Sync can be incomplete or change between versions, and it depends on a hosted service with daily free-plan limits
+- Watch party and Pear.pair need a connection to that service, and a party's guests need a playable source for the title in their own add-ons
+- Live TV needs an add-on that serves it, and live viewing has no history, resume points, skip-intro or subtitle search
 
 ## Credits and licences
 
 - [AetherEngine](https://github.com/superuser404notfound/AetherEngine), the player engine. LGPL, with an App Store exception for the engine's own code.
 - FFmpeg and codecs, bundled through [FFmpegBuild](https://github.com/superuser404notfound/FFmpegBuild) and built without GPL or version-3 options. FFmpeg is LGPL-2.1-or-later, dav1d is BSD-2-Clause, zimg is WTFPL and libzvbi is LGPL-2.0-or-later. Full licence texts and the exact build source are in that repository.
 - [librqbit](https://github.com/ikatson/rqbit), the BitTorrent engine behind optional P2P. Apache-2.0. It's bridged with UniFFI (MPL-2.0) and uses Tokio and Hyper (MIT).
+
+- [Archivo](https://github.com/Omnibus-Type/Archivo), the bundled typeface, under the SIL Open Font License 1.1.
 
 The services above are used through their public APIs under their own terms and aren't open source. This product uses the TMDB API but is not endorsed or certified by TMDB. Metadata is provided by TheTVDB. Pear. isn't affiliated with TheTVDB, MDBList or Simkl, and Simkl hasn't endorsed it. Service names and logos belong to their owners.

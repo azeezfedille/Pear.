@@ -79,7 +79,9 @@ extension Color {
 enum OrientationLock {
     /// What the rest of the app (everything but the player) is allowed to do.
     static var appMask: UIInterfaceOrientationMask {
-        if WideLayout.isPad { return .all }
+        // The simulated iPad is a landscape window: the phone is held in landscape while it is on.
+        if WideLayout.simulatingPad { return .landscape }
+        if WideLayout.isRealPad { return .all }
         return UserDefaults.standard.bool(forKey: WideLayout.phoneKey) ? .allButUpsideDown : .portrait
     }
     static var mask: UIInterfaceOrientationMask = OrientationLock.appMask
@@ -88,7 +90,8 @@ enum OrientationLock {
     static func set(_ new: UIInterfaceOrientationMask) {
         mask = new
         // The player (landscape only) owns the screen: the layout mode holds still until it is gone.
-        LayoutState.shared.playerOpen = (new == .landscape)
+        // (The simulated iPad is landscape already, so there landscape alone doesn't mean the player is up.)
+        LayoutState.shared.playerOpen = (new == .landscape) && (new != appMask)
         let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
         guard let scene = scenes.first(where: { $0.activationState == .foregroundActive }) ?? scenes.first else { return }
         // Tell every controller in the presented chain to re-read the supported orientations.
@@ -124,6 +127,8 @@ struct MediaHubApp: App {
     @State private var theme = ThemeStore()
     @State private var profiles = ProfileStore()
     @State private var library = LocalLibrary()
+    @State private var sidebarPins = SidebarPins()
+    @State private var shellNav = ShellNav()
     @State private var libraryPrefs = LibraryPrefs()
     @State private var contentPrefs = ContentPrefs()
     @State private var downloads = DownloadManager.shared
@@ -133,6 +138,8 @@ struct MediaHubApp: App {
     @State private var showOnboarding = Onboarding.needed
 
     init() {
+        Archivo.register()
+        Archivo.installAppearance()
         // Builds the "pear." animation outlines in the background so the intro starts on its first frame.
         Task.detached(priority: .userInitiated) { _ = PearGeometry.shared }
     }
@@ -140,12 +147,60 @@ struct MediaHubApp: App {
     var body: some Scene {
         WindowGroup {
             RootView()
+                .background { PointerInputHost().allowsHitTesting(false) }
                 .fullScreenCover(isPresented: $showOnboarding) { OnboardingView { showOnboarding = false } }
                 .environment(store).environment(history).environment(simkl).environment(pins).environment(theme)
-                .environment(profiles).environment(library).environment(watchLog).environment(libraryPrefs)
+                .environment(profiles).environment(library).environment(sidebarPins).environment(watchLog).environment(libraryPrefs)
                 .environment(contentPrefs).environment(downloads).environment(connectivity).environment(mediaServers)
+                .environment(shellNav)
                 .preferredColorScheme(Theme.forceDark ? .dark : nil)
                 .pearLaunchScreen()
+                .font(.archivo(.body))
+        }
+        .commands {
+            GoCommands(shellNav: shellNav)
+        }
+    }
+}
+
+/// The "Go" menu: the same destinations and actions the desktop app offers, with their keyboard shortcuts.
+struct GoCommands: Commands {
+    let shellNav: ShellNav
+
+    @MainActor private func goButton(_ index: Int, _ key: KeyEquivalent) -> some View {
+        let tab = NavConfig.shared.slot(index)
+        return Button(tab.title) { AppCommands.shared.tabRequest = tab }
+            .keyboardShortcut(key, modifiers: .command)
+            .disabled(LayoutState.shared.playerOpen)
+    }
+
+    var body: some Commands {
+        CommandMenu("Go") {
+            // ⌘1 to ⌘4 follow the user's tab bar (Settings -> Navigation bar).
+            goButton(0, "1")
+            goButton(1, "2")
+            goButton(2, "3")
+            goButton(3, "4")
+            Button("Search") {
+                AppCommands.shared.tabRequest = .search
+                AppCommands.shared.pendingSearchFocus = true
+                AppCommands.shared.searchFocusTick += 1
+            }
+            .keyboardShortcut("f", modifiers: .command)
+            .disabled(LayoutState.shared.playerOpen)
+            Button("Back") {
+                _ = shellNav.back()
+                AppCommands.shared.backTick += 1
+            }
+            .keyboardShortcut("[", modifiers: .command)
+            .disabled(LayoutState.shared.playerOpen)
+            Button("Reload") {
+                if shellNav.current == .home && !shellNav.catalogueActive {
+                    NotificationCenter.default.post(name: Notification.Name("pear.refresh"), object: nil)
+                }
+            }
+            .keyboardShortcut("r", modifiers: .command)
+            .disabled(LayoutState.shared.playerOpen)
         }
     }
 }
@@ -157,6 +212,7 @@ struct RootView: View {
     @Environment(ProfileStore.self) private var profiles
     @Environment(WatchHistory.self) private var history
     @Environment(LocalLibrary.self) private var library
+    @Environment(SidebarPins.self) private var sidebarPins
     @Environment(WatchLog.self) private var watchLog
     @Environment(LibraryPrefs.self) private var libraryPrefs
     @Environment(ContentPrefs.self) private var contentPrefs
@@ -164,37 +220,44 @@ struct RootView: View {
     @Environment(PinnedSources.self) private var pinnedSources
     @Environment(DownloadManager.self) private var downloads
     @Environment(Connectivity.self) private var connectivity
+    @Environment(ShellNav.self) private var shellNav
     /// True when the app launched without a connection: shows the Downloads page instead of the (empty) online tabs.
     @State private var offlineMode = false
+    /// Watch party: the guest's player and a title to open from a suggestion (see PartyRouter).
+    @Bindable private var router = PartyRouter.shared
     @Environment(\.horizontalSizeClass) private var hSize
     @AppStorage(WideLayout.phoneKey) private var phoneLandscape = false
+    @AppStorage(WideLayout.simulateKey) private var ipadMode = false
     @State private var layoutState = LayoutState.shared
-    @State private var tab: AppTab = .home
+    @State private var commands = AppCommands.shared
+    @State private var navConfig = NavConfig.shared
+    /// Starts on the first of the user's four tabs (Home unless they changed the bar).
+    @State private var tab: AppTab = NavConfig.shared.slot(0)
     @State private var wide = WideLayout.isPad
     /// Window size, seeded from the screen so the very first frame already picks the right sidebar width.
+    /// In iPad mode this is the virtual window's size, not the phone's.
     @State private var size: CGSize = {
         let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
-        return scene?.coordinateSpace.bounds.size ?? .zero
+        let real = scene?.effectiveGeometry.coordinateSpace.bounds.size ?? .zero
+        // iPad mode is landscape only, so its window is always the landscape one, whatever the phone reports yet.
+        return WideLayout.simulatingPad ? WideLayout.padLandscapeSize : real
     }()
 
     var body: some View {
-        // Sidebar layout on iPad (and on iPhone in landscape when switched on); the system TabView everywhere else,
-        // which gives the Liquid Glass tab bar for free. The selected tab carries over between the two.
         Group {
-            if wide {
-                SidebarShell(tab: $tab, totalWidth: size.width)
-            } else {
-                TabView(selection: $tab) {
-                    Tab("Home", systemImage: "house.fill", value: AppTab.home) { HomeView() }
-                    Tab("Explore", systemImage: "safari.fill", value: AppTab.explore) { ExploreView() }
-                    Tab("Library", systemImage: "books.vertical.fill", value: AppTab.library) { LibraryView() }
-                    Tab("Settings", systemImage: "gearshape.fill", value: AppTab.settings) { SettingsView() }
-                    Tab(value: AppTab.search, role: .search) { SearchView() }
+            if WideLayout.simulatingPad {
+                VirtualPadWindow {
+                    browsing
                 }
-                .tabBarMinimizeBehavior(.onScrollDown)
+            } else {
+                browsing
             }
         }
-        .onGeometryChange(for: CGSize.self) { $0.size } action: { size = $0; updateWide() }
+        // The developer toggle: turn the phone to landscape for the virtual iPad (or back to the app's own mask), and pick the new layout at once.
+        .onChange(of: ipadMode) { _, _ in
+            OrientationLock.set(OrientationLock.appMask)
+            updateWide()
+        }
         .onChange(of: hSize) { _, _ in updateWide() }
         .onChange(of: phoneLandscape) { _, _ in updateWide() }
         .onChange(of: layoutState.playerOpen) { _, _ in updateWide() }
@@ -205,13 +268,45 @@ struct RootView: View {
         .onChange(of: profiles.activeID, initial: true) { _, id in
             history.load(profile: id)
             library.load(profile: id)
+            sidebarPins.load(profile: id)
             watchLog.load(profile: id)
             libraryPrefs.load(profile: id)
             contentPrefs.load(profile: id)
         }
         .sensoryFeedback(.selection, trigger: profiles.activeID)
         .task { await refreshLibrary() }
-        .task { downloads.configure(store: addonStore, pins: pinnedSources) }
+        // Pear.pair: the Simkl state decides whether the library is synced, then the sync starts if an account is signed in.
+        .task {
+            let simklStore = simkl
+            let watchLogStore = watchLog
+            PairSync.shared.simklConnected = { simklStore.isConnected }
+            // The watch log's unsaved seconds go in before a merge, and the live log reads storage again after one.
+            PairSync.shared.flushWatchLog = { watchLogStore.flush() }
+            PairSync.shared.watchLogStored = { watchLogStore.reloadKeepingUnsaved() }
+            PairSync.shared.startIfSignedIn()
+        }
+        // A pull changed this device's data: the stores read it again.
+        .onReceive(NotificationCenter.default.publisher(for: PairSync.remoteApplied)) { _ in
+            profiles.reload()
+            history.reload()
+            library.reload()
+            sidebarPins.reload()
+            libraryPrefs.reload()
+            watchLog.reloadKeepingUnsaved()
+            contentPrefs.reload()
+        }
+        // A pull wrote shared settings. The stores that keep them in memory read them again; the rest read UserDefaults
+        // or @AppStorage directly and update by themselves.
+        .onReceive(NotificationCenter.default.publisher(for: PairSync.settingsApplied)) { note in
+            let keys = (note.userInfo?["keys"] as? Set<String>) ?? []
+            if keys.contains(where: { $0.hasPrefix("content.prefs") }) { contentPrefs.reload() }
+            if keys.contains(where: { $0.hasPrefix("addon.") }) { Task { await addonStore.reloadFromDefaults() } }
+            if keys.contains(where: { $0.hasPrefix("ui.") }) { theme.reload() }
+        }
+        .task {
+            downloads.configure(store: addonStore, pins: pinnedSources)
+            UpdateChecker.shared.start()   // looks for a newer release a few seconds after launch, then every six hours
+        }
         // No connection at launch: start on the Downloads page (no slide-in animation, so it is simply the first screen).
         .task {
             let online = await connectivity.ready()
@@ -220,19 +315,86 @@ struct RootView: View {
             withTransaction(t) { offlineMode = true }
         }
         .fullScreenCover(isPresented: $offlineMode) { OfflineHome { offlineMode = false } }
+        .fullScreenCover(isPresented: $router.guestPlayerOpen) {
+            PlayerScreen(request: PartyRouter.placeholderRequest(), provider: nil,
+                         onClose: { router.guestPlayerOpen = false }, partyGuest: true)
+        }
+        .sheet(item: $router.openTitle) { item in
+            NavigationStack { DetailView(item: item) }
+        }
         .onChange(of: connectivity.isOnline) { _, on in if on == true { downloads.networkReturned() } }
-        .onChange(of: phase) { _, p in
-            P2PManager.shared.scenePhaseChanged(p)
-            if p == .active {
-                ArtworkRotation.shared.refresh()          // the only place the day's artwork can change
-                MediaServerStore.shared.warm()
-                Task { await refreshLibrary() }
-            } else {
-                watchLog.flush()
-                ArtworkPool.shared.flush()
-                Task { await TMDBClient.shared.flushPending(); await LogoResolver.shared.flush() }
+        .onChange(of: phase) { _, p in scenePhaseChanged(p) }
+    }
+
+    /// Kept out of the `body` modifier chain: inline, the chain was too much for the compiler to type-check.
+    private func scenePhaseChanged(_ p: ScenePhase) {
+        P2PManager.shared.scenePhaseChanged(p)
+        if p == ScenePhase.active {
+            PartySession.shared.reconnectNow()
+            PairSync.shared.foreground()
+            ArtworkRotation.shared.refresh()          // the only place the day's artwork can change
+            UpdateChecker.shared.foreground()         // checks again if six hours passed while the app was away
+            MediaServerStore.shared.warm()
+            Task { await refreshLibrary() }
+        } else {
+            watchLog.flush()
+            ArtworkPool.shared.flush()
+            Task {
+                await TMDBClient.shared.flushPending()
+                await LogoResolver.shared.flush()
             }
         }
+    }
+
+    /// Sidebar layout on iPad (and on iPhone in landscape when switched on); the system TabView everywhere else,
+    /// which gives the Liquid Glass tab bar for free. The selected tab carries over between the two.
+    @ViewBuilder private var browsing: some View {
+        Group {
+            if wide {
+                SidebarShell(tab: $tab, totalWidth: size.width)
+            } else {
+                phoneTabs
+            }
+        }
+        // Inside the virtual window this reports its size; outside it reports the real window.
+        .onGeometryChange(for: CGSize.self) { $0.size } action: { size = $0; updateWide() }
+        // The update card: bottom right in the wide layout, above the tab bar on iPhone.
+        .overlay(alignment: wide ? .bottomTrailing : .bottom) { UpdateNotice(wide: wide) }
+    }
+
+    /// The system tab bar: the user's four tabs (Settings -> Navigation bar) and the Search tab.
+    @ViewBuilder private var phoneTabs: some View {
+        let s: [AppTab] = navConfig.slots
+        TabView(selection: $tab) {
+            Tab(value: s[0]) { TabPage(tab: s[0]) } label: { Label(s[0].title, systemImage: s[0].tabSymbol) }
+            Tab(value: s[1]) { TabPage(tab: s[1]) } label: { Label(s[1].title, systemImage: s[1].tabSymbol) }
+            Tab(value: s[2]) { TabPage(tab: s[2]) } label: { Label(s[2].title, systemImage: s[2].tabSymbol) }
+            Tab(value: s[3]) { TabPage(tab: s[3]) } label: { Label(s[3].title, systemImage: s[3].tabSymbol) }
+            Tab(value: AppTab.search, role: .search) { SearchView() }
+        }
+        .tabBarMinimizeBehavior(.onScrollDown)
+        .onAppear {
+            keepTabInBar()
+            shellNav.current = tab
+            shellNav.catalogueActive = false
+        }
+        .onChange(of: tab) { _, t in
+            shellNav.current = t
+            shellNav.catalogueActive = false
+        }
+        .onChange(of: navConfig.slots) { _, _ in keepTabInBar() }
+        .onChange(of: commands.tabRequest) { _, requested in
+            guard let requested else { return }
+            if requested == .search || navConfig.contains(requested) { tab = requested }
+            commands.tabRequest = nil
+        }
+    }
+
+    /// The tab bar can only select what is in it. When the selected page isn't one of the four any more (the bar was
+    /// changed, or the sidebar layout was showing a page the bar doesn't have), the first tab takes over.
+    private func keepTabInBar() {
+        guard tab != .search, !navConfig.contains(tab) else { return }
+        tab = navConfig.slot(0)
     }
 
     /// Re-evaluates which layout to use. Held still while the player is open (it forces landscape).
@@ -246,10 +408,105 @@ struct RootView: View {
     /// Simkl is the library, nothing at all for a purely local library. Both paths are throttled to once per 15 minutes.
     private func refreshLibrary() async {
         guard simkl.isConnected else { return }
-        if libraryPrefs.autoSync {
+        if libraryPrefs.autoSync && libraryPrefs.source(simkl) != .pair {
             await libraryPrefs.sync(simkl: simkl, library: library, history: history, force: false)
         } else if libraryPrefs.usesSimkl(simkl) {
             await simkl.sync()
         }
+    }
+}
+
+/// The real screen size and window safe areas, read from UIKit because the GeometryReader proxy can be stale
+/// after a rotation.
+private enum VirtualPadMetrics {
+    /// The screen in landscape. iPad mode only runs in landscape (see `OrientationLock.appMask`), so a size that
+    /// still reads as portrait is the phone mid-rotation: it is turned the right way round instead of drawing a
+    /// portrait window on a landscape screen.
+    static var screenSize: CGSize {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let scene = scenes.first(where: { $0.activationState == .foregroundActive }) ?? scenes.first
+        let raw = scene?.effectiveGeometry.coordinateSpace.bounds.size ?? .zero
+        return CGSize(width: max(raw.width, raw.height), height: min(raw.width, raw.height))
+    }
+
+    static var safeAreaInsets: UIEdgeInsets {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let scene = scenes.first(where: { $0.activationState == .foregroundActive }) ?? scenes.first
+        return scene?.keyWindow?.safeAreaInsets ?? .zero
+    }
+}
+
+/// Draws the app in a fixed iPad-sized window, scaled down and centred on black, while the developer's iPad mode is on.
+private struct VirtualPadWindow<Content: View>: View {
+    let content: Content
+    @State private var screen: CGSize = VirtualPadMetrics.screenSize
+
+    init(@ViewBuilder content: () -> Content) {
+        self.content = content()
+    }
+
+    var body: some View {
+        GeometryReader { _ in
+            let real = screen
+            let virtual = WideLayout.padLandscapeSize
+            let scale = min(real.width / virtual.width, real.height / virtual.height)
+            let fitted = CGSize(width: virtual.width * scale, height: virtual.height * scale)
+            let insets = VirtualPadMetrics.safeAreaInsets
+            ZStack(alignment: .topLeading) {
+                Color.black
+                content
+                    // The fake iPad traits the pages read: wide everywhere, like a real iPad.
+                    .environment(\.horizontalSizeClass, .regular)
+                    .environment(\.verticalSizeClass, .regular)
+                    // Fake iPad safe areas, so the real notch and home indicator do not become huge scaled gaps.
+                    // These sit inside the window's frame (not outside it): applied after a fixed frame they would
+                    // stack on top of the window's height, pushing the bottom ~44pt of the app past the window edge.
+                    .safeAreaInset(edge: .top, spacing: 0) {
+                        Color.clear.frame(height: 24).allowsHitTesting(false).accessibilityHidden(true)
+                    }
+                    .safeAreaInset(edge: .bottom, spacing: 0) {
+                        Color.clear.frame(height: 20).allowsHitTesting(false).accessibilityHidden(true)
+                    }
+                    .frame(width: virtual.width, height: virtual.height, alignment: .topLeading)
+                    // Draw the window like an iPad screen: nothing spills past its edge, and its corners are rounded.
+                    .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+                    .scaleEffect(scale, anchor: .topLeading)
+                    .frame(width: fitted.width, height: fitted.height, alignment: .topLeading)
+                    .offset(x: (real.width - fitted.width) / 2, y: (real.height - fitted.height) / 2)
+
+                Button {
+                    UserDefaults.standard.set(false, forKey: WideLayout.simulateKey)
+                } label: {
+                    Label("Exit iPad mode", systemImage: "xmark.circle.fill")
+                        .font(.archivo(.footnote, weight: .semibold))
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        .pearGlass(in: Capsule(), interactive: true)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Exit iPad mode")
+                .padding(.top, insets.top + 12)
+                .padding(.leading, insets.left)
+                .padding(.trailing, insets.right + 12)
+                .frame(width: real.width, height: real.height, alignment: .topTrailing)
+            }
+            .frame(width: real.width, height: real.height, alignment: .topLeading)
+            .clipped()
+        }
+        .background(Color.black)
+        .ignoresSafeArea()
+        .onAppear { refreshScreen() }
+        .onReceive(NotificationCenter.default.publisher(for: UIDevice.orientationDidChangeNotification)) { _ in
+            refreshScreen()
+        }
+        .onGeometryChange(for: CGSize.self) { $0.size } action: { _ in
+            refreshScreen()
+        }
+    }
+
+    private func refreshScreen() {
+        let current = VirtualPadMetrics.screenSize
+        guard current != .zero, current != screen else { return }
+        screen = current
     }
 }

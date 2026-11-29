@@ -21,7 +21,7 @@ struct NetworkIdentity: Equatable, Sendable {
         var gateway: String?
     }
 
-    static func fingerprint(of path: NWPath) -> Fingerprint {
+    static func fingerprint(of path: Network.NWPath) -> Fingerprint {
         guard path.status == .satisfied else { return Fingerprint(kind: .other, gateway: nil) }
         let gateway = path.gateways.compactMap { endpoint -> String? in
             if case .hostPort(let host, _) = endpoint {

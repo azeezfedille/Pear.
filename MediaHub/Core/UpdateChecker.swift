@@ -21,7 +21,7 @@ enum UpdateConfig {
 
     /// The version this build is: MARKETING_VERSION in project.yml. Bump it with every release you tag.
     static var currentVersion: String {
-        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.1.0"
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.1.2"
     }
 
     /// How often the app checks again while it runs.

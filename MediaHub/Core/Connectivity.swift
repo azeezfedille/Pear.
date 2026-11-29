@@ -31,6 +31,9 @@ enum NetworkConditions {
 final class Connectivity {
     static let shared = Connectivity()
     private(set) var isOnline: Bool?
+    /// Which network the device is on right now (see `NetworkIdentity`). Observable, so views that depend on
+    /// per-network settings refresh when the user moves between Wi-Fi, a hotspot and cellular.
+    private(set) var network = NetworkIdentity.unknown
     @ObservationIgnored private let monitor = NWPathMonitor()
     @ObservationIgnored private let queue = DispatchQueue(label: "connectivity", qos: .utility)
 
@@ -38,9 +41,23 @@ final class Connectivity {
         monitor.pathUpdateHandler = { [weak self] path in
             let online = path.status == .satisfied
             NetworkConditions.set(.init(online: online, expensive: path.isExpensive, constrained: path.isConstrained))
-            Task { @MainActor in self?.isOnline = online }
+            let fingerprint = NetworkIdentity.fingerprint(of: path)
+            Task { @MainActor in
+                self?.isOnline = online
+                await self?.updateNetwork(fingerprint)
+            }
         }
         monitor.start(queue: queue)
+    }
+
+    /// Resolves the Wi-Fi name when the system allows it, then publishes the identity. The name needs the Wi-Fi
+    /// Information entitlement and location access, which unsigned / sideloaded builds don't have; without them
+    /// the identity falls back to the router's address, so per-network settings still tell networks apart.
+    private func updateNetwork(_ fingerprint: NetworkIdentity.Fingerprint) async {
+        let hasWiFi = fingerprint.kind == .wifi || fingerprint.kind == .hotspot
+        let ssid = hasWiFi ? await NetworkIdentity.currentSSID() : nil
+        let next = NetworkIdentity.make(fingerprint, ssid: ssid)
+        if next != network { network = next }
     }
 
     /// Waits (max ~1.5 s) for the first path so a fresh launch doesn't read "offline" by mistake.

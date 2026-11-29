@@ -2,7 +2,7 @@
 
 **Your whole watch life in one native iOS app.**
 
-> **Also on desktop and Android.** Pear. has companion apps for desktop and Android, built in Kotlin with the same design language: Liquid Glass styling and the same focus on smooth, light performance. Find them in the [Kotlin repository](REPLACE_WITH_KOTLIN_REPO_URL).
+> **Also on desktop and Android.** Pear. has companion apps for desktop and Android, built in Kotlin with the same design language: Liquid Glass styling and the same focus on smooth, light performance. Find them in the [Kotlin repository](https://github.com/azeezfedille/Pear-Kotlin).
 
 Pear. brings your library, your watch history, your Stremio add-ons, your Jellyfin and Plex servers and an optional peer-to-peer engine into a single app. It plays everything in a hardware-accelerated native player, wrapped in an iOS 26 Liquid Glass interface that goes easy on your battery.
 
@@ -131,6 +131,10 @@ Paste a manifest link and the add-on is in. Drag to reorder, switch off without 
 
 Swipe a source to **pin it to the top for that show**. Pear. remembers it and prefers the same source for the next episode.
 
+**Remembered per network.** A pin is saved for the network you are on, so a phone hotspot can use a lighter source than your home Wi-Fi, and a pin made on one network doesn't follow you to another. Pins made before this existed (or while the switch is off) still apply wherever a network has none of its own. Settings -> Playback -> Networks turns this on or off, shows what is saved for each network, and lets you rename or forget them. Wi-Fi names need an iOS permission that sideloaded builds can't get, so networks are then told apart by their router's address (shown as "Wi-Fi (192.168.1.1)") and a phone hotspot or cellular link by its type; give them your own names there.
+
+**Filter by quality.** The Sources list (on the title page and in the player) has a **Quality** menu next to the add-on filter. Pick one or more of 4K, 1440p, 1080p, 720p, SD or Unlabelled, and/or HDR / Dolby Vision. Add-ons only describe streams in text, so the sizes are read from tags like "1080p" or "4K" in each stream's name. The choice is saved per network too, so you can keep 720p on the hotspot and 4K at home.
+
 **AIOMetadata** support is built in. These add-ons can serve dozens of catalogues, so none are shown until you pick them on a dedicated screen. They then get Home rows, and their genres and title logos enrich Pear.'s themed rows.
 
 For torrent sources, Pear. has its own engine: a Rust core built on [librqbit](https://github.com/ikatson/rqbit). It's off by default, and when it's off torrent sources are hidden and nothing P2P starts. There's a Wi-Fi-only option that ends the stream the moment you leave an allowed network. The engine exists only while a P2P stream is open. A paused, backgrounded or interrupted stream keeps its engine, so resuming is instant and the buffered pieces are still there. There is no idle timeout: the engine and its cache are released when you leave the stream, on a memory warning, or when the network is no longer allowed. When a source gives a file index (Torrentio does), the torrent starts on that file straight away instead of waiting for the metadata, and the engine announces to more trackers than before.
@@ -155,6 +159,7 @@ Pear. works with a hardware keyboard and a pointer (mouse or trackpad).
 
 - **Go menu:** ⌘1 to ⌘4 open the four tabs in the order you set, ⌘F opens Search, ⌘[ goes back and ⌘R reloads. Escape also goes back.
 - **Player keys:** Space or K plays and pauses, ← and → (or J and L) skip 10 seconds, Shift with an arrow skips 30, ↑ and ↓ change the volume, M mutes, C toggles subtitles and Shift+N plays the next episode.
+- **Rebind or unbind keys:** Settings -> Playback -> Keyboard shortcuts lists every player shortcut. Open one to remove a key (to free "M" or the arrows for something else), record a new key with a hardware keyboard, or reset it. A key does one thing, so giving it to a shortcut takes it from the one that had it. A switch at the top turns the player's shortcuts off entirely; Escape always closes the player.
 - **Player pointer:** a click plays or pauses, moving the pointer brings the controls back, and the wheel or trackpad changes the volume (vertical) or seeks (horizontal). Touch behaves as it always did.
 - **Click-drag scrolling:** with a mouse or trackpad you can click and drag any row or page to scroll it, like a finger.
 

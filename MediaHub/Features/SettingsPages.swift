@@ -124,6 +124,16 @@ struct PlaybackSettingsView: View {
                         Text("\(PillItem.decode(pillPinned).count) pinned").font(.archivo(.footnote)).foregroundStyle(.secondary)
                     }
                 }
+                NavigationLink {
+                    PlayerKeybindingsSettingsView()
+                } label: {
+                    Label("Keyboard shortcuts", systemImage: "keyboard")
+                }
+                NavigationLink {
+                    NetworkSettingsView()
+                } label: {
+                    Label("Networks", systemImage: "wifi")
+                }
                 Toggle("Liquid Glass controls", isOn: $glass)
                 Toggle("Autoplay next episode", isOn: $autoplayNext)
                 Toggle("Picture in Picture", isOn: $pipEnabled)

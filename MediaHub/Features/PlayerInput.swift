@@ -174,29 +174,11 @@ struct PlayerKeyInput: UIViewControllerRepresentable {
     }
 }
 
-private struct PlayerKeyStroke: Hashable {
-    let input: String
-    let shift: Bool
-
-    init(_ input: String, shift: Bool = false) {
-        self.input = input
-        self.shift = shift
-    }
-}
-
-private enum PlayerKeyAction {
-    case togglePlay
-    case seek(Double)
-    case volume(Double)
-    case mute
-    case subtitles
-    case nextEpisode
-    case escape
-}
-
 final class PlayerKeyController: UIViewController {
     private var actions: PlayerKeyActions
     private var lastFocusTick: Int
+    /// The keys in use, read from Settings -> Playback -> Keyboard shortcuts when the player opens.
+    private var bindings: [KeyStroke: PlayerShortcut] = PlayerKeyBindings.currentLookup()
 
     init(actions: PlayerKeyActions, focusTick: Int) {
         self.actions = actions
@@ -210,10 +192,11 @@ final class PlayerKeyController: UIViewController {
 
     override var canBecomeFirstResponder: Bool { true }
 
-    override var keyCommands: [UIKeyCommand]? { Self.commands }
+    override var keyCommands: [UIKeyCommand]? { commands }
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
+        bindings = PlayerKeyBindings.currentLookup()
         becomeFirstResponder()
     }
 
@@ -229,8 +212,10 @@ final class PlayerKeyController: UIViewController {
         becomeFirstResponder()
     }
 
-    private static var commands: [UIKeyCommand] {
-        bindings.map { (stroke, _) in
+    /// Only keys that are bound are registered, so a key the user unbound is left to the system. Escape is always
+    /// registered.
+    private var commands: [UIKeyCommand] {
+        ([PlayerKeyBindings.escape] + Array(bindings.keys)).map { stroke in
             let command = UIKeyCommand(input: stroke.input,
                                        modifierFlags: stroke.shift ? .shift : [],
                                        action: #selector(PlayerKeyController.handle(_:)))
@@ -239,23 +224,6 @@ final class PlayerKeyController: UIViewController {
         }
     }
 
-    private static let bindings: [PlayerKeyStroke: PlayerKeyAction] = [
-        PlayerKeyStroke(" "): .togglePlay,
-        PlayerKeyStroke(UIKeyCommand.inputLeftArrow): .seek(-10),
-        PlayerKeyStroke(UIKeyCommand.inputRightArrow): .seek(10),
-        PlayerKeyStroke(UIKeyCommand.inputLeftArrow, shift: true): .seek(-30),
-        PlayerKeyStroke(UIKeyCommand.inputRightArrow, shift: true): .seek(30),
-        PlayerKeyStroke("j"): .seek(-10),
-        PlayerKeyStroke("l"): .seek(10),
-        PlayerKeyStroke("k"): .togglePlay,
-        PlayerKeyStroke(UIKeyCommand.inputUpArrow): .volume(0.05),
-        PlayerKeyStroke(UIKeyCommand.inputDownArrow): .volume(-0.05),
-        PlayerKeyStroke("m"): .mute,
-        PlayerKeyStroke("c"): .subtitles,
-        PlayerKeyStroke("n", shift: true): .nextEpisode,
-        PlayerKeyStroke(UIKeyCommand.inputEscape): .escape
-    ]
-
     @objc private func handle(_ command: UIKeyCommand) {
         let flags = command.modifierFlags
         guard !flags.contains(.control), !flags.contains(.alternate), !flags.contains(.command) else { return }
@@ -263,28 +231,33 @@ final class PlayerKeyController: UIViewController {
         // lowercasing would turn into a string no binding matches, silently dropping arrows and Escape.
         let raw = command.input ?? ""
         let input = raw.count == 1 ? raw.lowercased() : raw
-        let stroke = PlayerKeyStroke(input, shift: flags.contains(.shift))
-        guard let action = Self.bindings[stroke] else { return }
-        if case .escape = action {
+        let stroke = KeyStroke(input, shift: flags.contains(.shift))
+        if stroke == PlayerKeyBindings.escape {
             actions.escape()
             return
         }
-        guard actions.enabled() else { return }
-        switch action {
+        guard let shortcut = bindings[stroke], actions.enabled() else { return }
+        switch shortcut {
         case .togglePlay:
             actions.togglePlay()
-        case .seek(let seconds):
-            actions.seek(seconds)
-        case .volume(let delta):
-            actions.volume(delta)
+        case .seekBack:
+            actions.seek(-10)
+        case .seekForward:
+            actions.seek(10)
+        case .seekBackLong:
+            actions.seek(-30)
+        case .seekForwardLong:
+            actions.seek(30)
+        case .volumeUp:
+            actions.volume(0.05)
+        case .volumeDown:
+            actions.volume(-0.05)
         case .mute:
             actions.mute()
         case .subtitles:
             actions.subtitles()
         case .nextEpisode:
             actions.nextEpisode()
-        case .escape:
-            break
         }
     }
 }

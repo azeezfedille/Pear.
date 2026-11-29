@@ -15,7 +15,8 @@ enum SettingsBackup {
         "ui.accent", "ui.networkBadges", "ui.titleLogos", "ui.builtInFont", "ui.landscapeLayout", "player.glass", "player.autoplayNext",
         "player.pip", "player.pillPinned", "player.pillOrder",
         "skip.enabled", "skip.fallbackSeconds", "sub.lang", "audio.lang", "sub.style", "subs.online", "subs.baseURL", "library.collapsed",
-        "profiles.list", "profiles.active", "pinned.sources", "artwork.pinned",
+        "profiles.list", "profiles.active", "pinned.sources", "pinned.sources.network", "pinned.perNetwork", "network.names",
+        "sources.quality", "player.keybindings", "player.keysEnabled", "artwork.pinned",
         "ui.navTabs", "live.kind",
     ]
     /// Per-profile settings (each profile's hidden categories and rows): "content.prefs" plus ".<profile id>" variants.

@@ -622,6 +622,8 @@ struct PlayerScreen: View {
     @State private var sourceGroups: [(Addon, [StreamItem])] = []
     /// Add-on id the sources panel is narrowed to; nil = all add-ons.
     @State private var sourceFilter: String?
+    /// The saved quality filter (see `QualityPrefs`); the one for the network the device is on applies.
+    @AppStorage(QualityPrefs.storageKey) private var qualityRaw = ""
     /// Torrent sources per add-on that are hidden because P2P is switched off.
     @State private var p2pOffCounts: [String: Int] = [:]
     @State private var loadingSources = false
@@ -1628,6 +1630,25 @@ struct PlayerScreen: View {
 
     // MARK: Sources panel
 
+    private var qualityFilter: QualityFilter {
+        QualityPrefs.filter(in: qualityRaw, network: Connectivity.shared.network)
+    }
+
+    private var qualityBinding: Binding<QualityFilter> {
+        Binding(get: { qualityFilter },
+                set: { qualityRaw = QualityPrefs.updating(qualityRaw, network: Connectivity.shared.network, with: $0) })
+    }
+
+    private var qualityNetworkName: String? {
+        PerNetwork.enabled && Connectivity.shared.network.kind != .other
+            ? NetworkNames.name(for: Connectivity.shared.network) : nil
+    }
+
+    /// The add-on filter, then the quality filter.
+    private var visibleSourceGroups: [(Addon, [StreamItem])] {
+        qualityFilter.apply(SourceFilter.apply(sourceGroups, sourceFilter))
+    }
+
     private var sourcesPanel: some View {
         HStack(spacing: 0) {
             Spacer(minLength: 0)
@@ -1635,6 +1656,10 @@ struct PlayerScreen: View {
                 HStack {
                     Text("Sources").font(.archivo(.title3, weight: .semibold))
                     Spacer()
+                    if !sourceGroups.isEmpty {
+                        QualityFilterMenu(groups: sourceGroups, filter: qualityBinding,
+                                          networkName: qualityNetworkName, onDark: true)
+                    }
                     if sourceGroups.count > 1 {
                         AddonFilterMenu(groups: sourceGroups, selection: $sourceFilter, onDark: true)
                     }
@@ -1652,7 +1677,7 @@ struct PlayerScreen: View {
                             }
                             .frame(maxWidth: .infinity)
                         }
-                        ForEach(SourceFilter.apply(sourceGroups, sourceFilter), id: \.0.id) { addon, items in
+                        ForEach(visibleSourceGroups, id: \.0.id) { addon, items in
                             VStack(alignment: .leading, spacing: 6) {
                                 Text(addon.manifest.name.uppercased()).font(.archivo(.caption, weight: .bold)).tracking(1)
                                     .foregroundStyle(.white.opacity(0.6))
@@ -1668,6 +1693,14 @@ struct PlayerScreen: View {
                         if !loadingSources && sourceGroups.isEmpty {
                             Text("No playable sources found for this title.")
                                 .font(.archivo(.subheadline)).foregroundStyle(.white.opacity(0.7))
+                        } else if !loadingSources && visibleSourceGroups.isEmpty {
+                            VStack(spacing: 10) {
+                                Text("No sources match the quality filter.")
+                                    .font(.archivo(.subheadline)).foregroundStyle(.white.opacity(0.7))
+                                Button("Clear filter") { qualityBinding.wrappedValue = QualityFilter() }
+                                    .font(.archivo(.subheadline, weight: .semibold))
+                            }
+                            .frame(maxWidth: .infinity)
                         }
                     }
                     .padding(.bottom, 6)

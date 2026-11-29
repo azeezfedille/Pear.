@@ -47,3 +47,65 @@ struct AddonFilterMenu: View {
         }
     }
 }
+
+/// Dropdown for narrowing a sources list by picture quality (4K / 1080p / 720p / SD, HDR). Sits next to
+/// `AddonFilterMenu` in the details sheet and the player panel. Only sizes that are in the list are offered.
+struct QualityFilterMenu: View {
+    let groups: [(Addon, [StreamItem])]
+    @Binding var filter: QualityFilter
+    /// Name of the network the choice is saved for, when it is saved per network.
+    var networkName: String? = nil
+    /// White-on-glass styling for the player; the default follows the system look.
+    var onDark = false
+
+    private var offered: [StreamResolution] {
+        let present = Set(groups.flatMap { $0.1 }.map(\.resolution))
+        return StreamResolution.allCases.filter { present.contains($0) || filter.resolutions.contains($0) }
+    }
+
+    private var label: String {
+        let chosen = StreamResolution.allCases.filter { filter.resolutions.contains($0) }
+        switch (chosen.count, filter.hdrOnly) {
+        case (0, false): return "Quality"
+        case (0, true): return "HDR"
+        case (1, false): return chosen[0].title
+        default: return "Quality · \(chosen.count + (filter.hdrOnly ? 1 : 0))"
+        }
+    }
+
+    private func binding(_ r: StreamResolution) -> Binding<Bool> {
+        Binding(get: { filter.resolutions.contains(r) },
+                set: { on in
+                    if on { filter.resolutions.insert(r) } else { filter.resolutions.remove(r) }
+                })
+    }
+
+    var body: some View {
+        Menu {
+            Section {
+                ForEach(offered) { r in
+                    Toggle(r.title, isOn: binding(r))
+                }
+                Toggle("HDR / Dolby Vision", isOn: $filter.hdrOnly)
+            } header: {
+                if let networkName { Text("Saved for \(networkName)") }
+            }
+            if filter.isActive {
+                Button("Clear filter", systemImage: "xmark.circle", role: .destructive) { filter = QualityFilter() }
+            }
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: filter.isActive ? "line.3.horizontal.decrease.circle.fill"
+                                                  : "line.3.horizontal.decrease.circle")
+                    .font(.caption.weight(.bold))
+                Text(label).lineLimit(1)
+            }
+            .font(.archivo(.footnote, weight: .semibold))
+            .foregroundStyle(onDark ? Color.white : Color.primary)
+            .padding(.horizontal, 12).padding(.vertical, 7)
+            .background(onDark ? Color.white.opacity(filter.isActive ? 0.28 : 0.14)
+                               : Color.secondary.opacity(filter.isActive ? 0.32 : 0.18), in: Capsule())
+            .frame(maxWidth: 160)
+        }
+    }
+}

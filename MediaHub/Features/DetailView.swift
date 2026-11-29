@@ -52,6 +52,8 @@ struct DetailView: View {
     private struct DownloadTarget { let season: Int?; let episode: Int?; let ep: EpisodeItem? }
     /// Add-on id the sources sheet is narrowed to; nil = all add-ons.
     @State private var sourceFilter: String?
+    /// The saved quality filter (see `QualityPrefs`); the one for the network the device is on applies.
+    @AppStorage(QualityPrefs.storageKey) private var qualityRaw = ""
     @State private var playRequest: PlayRequest?
     @State private var upNext: UpNextItem?
     @State private var userPicked = false
@@ -910,6 +912,45 @@ struct DetailView: View {
         return (group.0, s)
     }
 
+    private var qualityFilter: QualityFilter {
+        QualityPrefs.filter(in: qualityRaw, network: Connectivity.shared.network)
+    }
+
+    private var qualityBinding: Binding<QualityFilter> {
+        Binding(get: { qualityFilter },
+                set: { qualityRaw = QualityPrefs.updating(qualityRaw, network: Connectivity.shared.network, with: $0) })
+    }
+
+    private var qualityNetworkName: String? {
+        PerNetwork.enabled && Connectivity.shared.network.kind != .other
+            ? NetworkNames.name(for: Connectivity.shared.network) : nil
+    }
+
+    /// True when sources exist but the quality filter hides every one of them.
+    private var qualityHidesAll: Bool {
+        let q = qualityFilter
+        guard q.isActive, !streams.isEmpty else { return false }
+        if let p = pinned, sourceFilter == nil || sourceFilter == p.addon.id, q.matches(p.stream) { return false }
+        return visibleStreams(q).isEmpty
+    }
+
+    private func pinnedTitle(_ addon: Addon) -> String {
+        let base = "Pinned · \(addon.manifest.name)"
+        guard let imdb = imdbID, pins.isNetworkPin(for: imdb) else { return base }
+        return base + " · " + NetworkNames.name(for: Connectivity.shared.network)
+    }
+
+    private var pinHint: String {
+        let base = "Swipe a source to pin it to the top for this show."
+        guard let name = qualityNetworkName else { return base }
+        return base + " The pin is remembered for \(name)."
+    }
+
+    /// Both filters applied: add-on first, then quality.
+    private func visibleStreams(_ filter: QualityFilter) -> [(Addon, [StreamItem])] {
+        filter.apply(SourceFilter.apply(streams, sourceFilter))
+    }
+
     private func play(_ addon: Addon, _ s: StreamItem) {
         guard let t = s.playTarget, let imdb = imdbID else { return }
         let ep = isSeries ? episodes.first(where: { $0.id == episode }) : nil
@@ -1003,16 +1044,17 @@ struct DetailView: View {
                 // Worked out once per redraw: `pinned` scans every add-on's streams, and the filter below used to
                 // recompute it for each row.
                 let pin = pinned
-                if let p = pin, sourceFilter == nil || sourceFilter == p.addon.id {
-                    Section("Pinned · \(p.addon.manifest.name)") { row(p.addon, p.stream, isPinned: true) }
+                let quality = qualityFilter
+                if let p = pin, sourceFilter == nil || sourceFilter == p.addon.id, quality.matches(p.stream) {
+                    Section(pinnedTitle(p.addon)) { row(p.addon, p.stream, isPinned: true) }
                 }
-                let visible = SourceFilter.apply(streams, sourceFilter)
+                let visible = visibleStreams(quality)
                 ForEach(visible, id: \.0.id) { addon, items in
                     Section {
                         ForEach(items.filter { $0.id != pin?.stream.id }) { row(addon, $0, isPinned: false) }
                     } header: { Text(addon.manifest.name) } footer: {
                         VStack(alignment: .leading, spacing: 4) {
-                            if addon.id == visible.first?.0.id { Text("Swipe a source to pin it to the top for this show.") }
+                            if addon.id == visible.first?.0.id { Text(pinHint) }
                             if items.contains(where: \.p2pOff) {
                                 Text("P2P is off, so torrent sources can't be played. Turn it on in Settings → Peer-to-peer.")
                             }
@@ -1038,13 +1080,24 @@ struct DetailView: View {
                 else if !loadingStreams && streams.isEmpty {
                     ContentUnavailableView("No sources", systemImage: "play.slash",
                         description: Text("Add a stream add-on or connect a media server in Settings."))
+                } else if !loadingStreams && qualityHidesAll {
+                    ContentUnavailableView {
+                        Label("No matching sources", systemImage: "line.3.horizontal.decrease.circle")
+                    } description: {
+                        Text("The quality filter hides all \(qualityFilter.hiddenCount(in: SourceFilter.apply(streams, sourceFilter))) sources.")
+                    } actions: {
+                        Button("Clear filter") { qualityBinding.wrappedValue = QualityFilter() }
+                    }
                 }
             }
             .navigationTitle(downloadTarget != nil ? "Download from…" : "Sources")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                if streams.count > 1 {
-                    ToolbarItem(placement: .topBarTrailing) { AddonFilterMenu(groups: streams, selection: $sourceFilter) }
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    if !streams.isEmpty {
+                        QualityFilterMenu(groups: streams, filter: qualityBinding, networkName: qualityNetworkName)
+                    }
+                    if streams.count > 1 { AddonFilterMenu(groups: streams, selection: $sourceFilter) }
                 }
             }
         }
@@ -1062,7 +1115,8 @@ struct DetailView: View {
             sourceFilter ?? "", "\(downloadTarget != nil)", "\(season)", "\(episode)",
             "\(episodes.count)", "\(ratings.count)", "\(details != nil)",
             details?.voteAverage.map { String($0) } ?? "", logoURL?.absoluteString ?? "",
-            imdbID ?? "", pin?.addon.id ?? "", pin?.stream.id ?? ""
+            imdbID ?? "", pin?.addon.id ?? "", pin?.stream.id ?? "",
+            qualityRaw, Connectivity.shared.network.key
         ].joined(separator: "|")
     }
 
@@ -1210,7 +1264,8 @@ struct DetailView: View {
 
     private var wideSourceListPane: some View {
         let pin = pinned
-        let visible = SourceFilter.apply(streams, sourceFilter)
+        let quality = qualityFilter
+        let visible = visibleStreams(quality)
         return VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .top, spacing: 10) {
                 VStack(alignment: .leading, spacing: 2) {
@@ -1220,6 +1275,9 @@ struct DetailView: View {
                         .font(.archivo(.caption)).foregroundStyle(.secondary)
                 }
                 Spacer(minLength: 0)
+                if !streams.isEmpty {
+                    QualityFilterMenu(groups: streams, filter: qualityBinding, networkName: qualityNetworkName)
+                }
                 if streams.count > 1 {
                     AddonFilterMenu(groups: streams, selection: $sourceFilter)
                 }
@@ -1241,8 +1299,8 @@ struct DetailView: View {
                 .transition(.opacity)
             }
             List {
-                if let p = pin, sourceFilter == nil || sourceFilter == p.addon.id {
-                    Section("Pinned · \(p.addon.manifest.name)") {
+                if let p = pin, sourceFilter == nil || sourceFilter == p.addon.id, quality.matches(p.stream) {
+                    Section(pinnedTitle(p.addon)) {
                         row(p.addon, p.stream, isPinned: true).listRowBackground(Color.clear)
                     }
                 }
@@ -1253,7 +1311,7 @@ struct DetailView: View {
                         }
                     } header: { Text(addon.manifest.name) } footer: {
                         VStack(alignment: .leading, spacing: 4) {
-                            if addon.id == visible.first?.0.id { Text("Swipe a source to pin it to the top for this show.") }
+                            if addon.id == visible.first?.0.id { Text(pinHint) }
                             if items.contains(where: \.p2pOff) {
                                 Text("P2P is off, so torrent sources can't be played. Turn it on in Settings → Peer-to-peer.")
                             }
@@ -1273,6 +1331,14 @@ struct DetailView: View {
                         Text("Add a stream add-on or connect a media server in Settings.")
                             .font(.archivo(.footnote)).foregroundStyle(.secondary)
                             .multilineTextAlignment(.center)
+                    }
+                    .padding()
+                } else if !loadingStreams && qualityHidesAll {
+                    VStack(spacing: 8) {
+                        Image(systemName: "line.3.horizontal.decrease.circle").font(.title2).foregroundStyle(.secondary)
+                        Text("No matching sources").font(.archivo(.headline))
+                        Button("Clear filter") { qualityBinding.wrappedValue = QualityFilter() }
+                            .font(.archivo(.footnote, weight: .semibold))
                     }
                     .padding()
                 }

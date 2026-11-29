@@ -17,7 +17,7 @@ enum UpdateConfig {
     /// The GitHub repo (`owner/name`) whose releases are read, the same way the desktop app does it.
     /// A release counts only when it has an .ipa attached, so desktop-only releases in a shared repo are ignored.
     /// Change it here if the project moves.
-    static let repo = "azizfedhil/media-beta"
+    static let repo = "azeezfedille/Pear."
 
     /// The version this build is: MARKETING_VERSION in project.yml. Bump it with every release you tag.
     static var currentVersion: String {

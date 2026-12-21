@@ -91,6 +91,7 @@ struct BackupDocument: FileDocument {
 /// Opens the system file picker in "copy" mode: the chosen file is copied into the app's own temporary folder, so
 /// reading it needs no security-scoped access. SwiftUI's `fileImporter` hands back a scoped URL instead, which
 /// fails in sideloaded or containerised installs (LiveContainer) where the app can't claim that access.
+#if canImport(UIKit)
 enum BackupPicker {
     private static var holder: PickerDelegate?
 
@@ -115,3 +116,4 @@ enum BackupPicker {
         top.present(picker, animated: true)
     }
 }
+#endif

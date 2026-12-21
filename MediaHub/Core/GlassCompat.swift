@@ -53,11 +53,15 @@ extension View {
     /// The tab bar shrinks while scrolling down (iOS 26). It stays put before that.
     @ViewBuilder
     func pearMinimizeTabBarOnScroll() -> some View {
+        #if os(iOS)
         if #available(iOS 26.0, *) {
             self.tabBarMinimizeBehavior(.onScrollDown)
         } else {
             self
         }
+        #else
+        self
+        #endif
     }
 
     /// Hides the soft fade at the top of a scroll view (iOS 26). There is no such fade before that.

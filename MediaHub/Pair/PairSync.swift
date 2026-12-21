@@ -1,6 +1,10 @@
 import Foundation
 import Observation
+#if canImport(UIKit)
 import UIKit
+#else
+import AppKit
+#endif
 
 /// Keeps this device and its Pear.pair account in step (cloud/CLOUD_API.md §2.2 and §4). Port of the Kotlin SyncEngine.
 ///

@@ -64,6 +64,7 @@ struct IntegrationsView: View {
         .navigationTitle("Integrations")
         .navigationBarTitleDisplayMode(.inline)
         .scrollDismissesKeyboard(.interactively)
+        #if os(iOS)
         .toolbar {
             ToolbarItemGroup(placement: .keyboard) {
                 Spacer()
@@ -72,6 +73,7 @@ struct IntegrationsView: View {
                 }
             }
         }
+        #endif
     }
 
     @ViewBuilder private func status(_ text: String?) -> some View {

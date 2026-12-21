@@ -165,7 +165,9 @@ struct PlayerControlsSettingsView: View {
                 Text("Drag the handles to rearrange the buttons, left to right. When the pill is unfolded, the buttons that aren't always visible slide out to the left of the others; each group keeps this order.")
             }
             // Drag handles are always showing here, so there is no Edit button to find.
+            #if os(iOS)
             .environment(\.editMode, .constant(.active))
+            #endif
 
             Section {
                 Button("Reset to default") { raw = PillItem.defaultRaw; orderRaw = PillItem.defaultOrderRaw }

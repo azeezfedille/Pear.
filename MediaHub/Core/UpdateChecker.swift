@@ -2,7 +2,11 @@ import CryptoKit
 import Foundation
 import Observation
 import os
+#if canImport(UIKit)
 import UIKit
+#else
+import AppKit
+#endif
 
 // The update check, the same idea as the desktop app's (UpdateNotice.kt / ReleaseCheck.kt):
 // a few seconds after launch and then every six hours it reads the GitHub releases of `UpdateConfig.repo`, and the tag
@@ -406,9 +410,18 @@ final class UpdateChecker {
 
     private init() {}
 
+    private static let supported: Bool = {
+        #if os(macOS)
+        false
+        #else
+        true
+        #endif
+    }()
+
     /// Checks a few seconds after launch (not during the launch intro) and then every six hours while the app runs.
     func start() {
-        guard loop == nil, !UpdateConfig.repo.isEmpty else { return }
+        // Releases carry an .ipa, which a Mac cannot install: the Mac build never offers an update.
+        guard Self.supported, loop == nil, !UpdateConfig.repo.isEmpty else { return }
         loop = Task { [weak self] in
             try? await Task.sleep(for: .seconds(5))
             while !Task.isCancelled {
@@ -497,6 +510,7 @@ final class UpdateChecker {
         }
     }
 
+    #if canImport(UIKit)
     private func presentShareSheet(for file: URL, completion: @escaping (Bool) -> Void) {
         let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
         let scene = scenes.first(where: { $0.activationState == .foregroundActive }) ?? scenes.first
@@ -513,4 +527,10 @@ final class UpdateChecker {
         }
         top.present(sheet, animated: true)
     }
+    #else
+    private func presentShareSheet(for file: URL, completion: @escaping (Bool) -> Void) {
+        NSWorkspace.shared.activateFileViewerSelecting([file])
+        completion(true)
+    }
+    #endif
 }

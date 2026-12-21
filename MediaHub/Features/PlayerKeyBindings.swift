@@ -1,5 +1,7 @@
 import SwiftUI
+#if canImport(UIKit)
 import UIKit
+#endif
 
 // MARK: - Keys
 
@@ -167,6 +169,7 @@ enum PlayerKeyBindings {
 
 // MARK: - Recording a key
 
+#if canImport(UIKit)
 /// An invisible view that takes the keyboard and reports the next key press. Needs a hardware keyboard.
 struct KeyRecorder: UIViewRepresentable {
     var onStroke: (KeyStroke) -> Void
@@ -246,6 +249,7 @@ struct KeyRecorder: UIViewRepresentable {
         }
     }
 }
+#endif
 
 // MARK: - Settings
 

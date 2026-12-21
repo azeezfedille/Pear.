@@ -50,6 +50,7 @@ struct AddonsSettingsView: View {
         .navigationTitle("Add-ons")
         .navigationBarTitleDisplayMode(.inline)
         .scrollDismissesKeyboard(.interactively)
+        #if os(iOS)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 EditButton().disabled(store.addons.isEmpty)
@@ -61,6 +62,7 @@ struct AddonsSettingsView: View {
                 }
             }
         }
+        #endif
     }
 
     // MARK: Row

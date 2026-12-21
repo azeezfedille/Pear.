@@ -1,6 +1,8 @@
 import Foundation
 import Network
+#if os(iOS)
 import NetworkExtension
+#endif
 
 /// Which network the device is on, as far as the app can tell without special entitlements.
 ///
@@ -61,9 +63,14 @@ struct NetworkIdentity: Equatable, Sendable {
 
     /// The Wi-Fi name, or nil when the system won't give it (no entitlement, no location access, or not on Wi-Fi).
     static func currentSSID() async -> String? {
+        #if os(iOS)
         guard let net = await NEHotspotNetwork.fetchCurrent() else { return nil }
         let name = net.ssid.trimmingCharacters(in: .whitespacesAndNewlines)
         return name.isEmpty ? nil : name
+        #else
+        // A Mac cannot read the Wi-Fi name without location access; the gateway address identifies the network instead.
+        return nil
+        #endif
     }
 }
 

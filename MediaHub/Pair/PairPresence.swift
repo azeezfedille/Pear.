@@ -1,6 +1,10 @@
 import Foundation
 import Observation
+#if canImport(UIKit)
 import UIKit
+#else
+import AppKit
+#endif
 
 /// Another device on the account that is playing a title right now, or has paused it a moment ago.
 struct LivePresence: Identifiable, Equatable {

@@ -1,0 +1,55 @@
+name: Build macOS app
+# Manual only: Actions tab -> "Build macOS app" -> "Run workflow".
+on:
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+      - run: xcodebuild -version
+      - name: Rust compiler id
+        id: rust
+        run: echo "id=$(rustc -Vv | shasum | cut -c1-16)" >> "$GITHUB_OUTPUT"
+      - name: Restore Cargo cache
+        id: cargo-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            p2p-core/target
+            p2p-core/uniffi-bindgen/target
+            p2p-core/Cargo.lock
+            p2p-core/uniffi-bindgen/Cargo.lock
+          # The macOS targets make this a different cache from the iOS workflow's.
+          key: cargo-mac-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.id }}-${{ hashFiles('p2p-core/Cargo.toml', 'p2p-core/uniffi-bindgen/Cargo.toml') }}
+          restore-keys: |
+            cargo-mac-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.id }}-
+      - name: Build P2PCore.xcframework
+        run: bash ./p2p-core/scripts/build-xcframework.sh
+      - name: Save Cargo cache
+        if: steps.cargo-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            p2p-core/target
+            p2p-core/uniffi-bindgen/target
+            p2p-core/Cargo.lock
+            p2p-core/uniffi-bindgen/Cargo.lock
+          key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
+      - run: brew install xcodegen && xcodegen
+      - name: Build (ad-hoc signed)
+        run: |
+          xcodebuild -project MediaHub.xcodeproj -scheme MediaHubMac -configuration Release \
+            -destination 'generic/platform=macOS' -derivedDataPath build \
+            CODE_SIGN_IDENTITY="-" CODE_SIGNING_ALLOWED=YES build
+      - name: Package
+        run: |
+          ditto -c -k --keepParent build/Build/Products/Release/Pear.app Pear-macOS.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Pear-macOS
+          path: Pear-macOS.zip

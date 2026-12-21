@@ -1,7 +1,11 @@
 import AVFoundation
 import Foundation
 import SwiftUI
+#if canImport(UIKit)
 import UIKit
+#else
+import AppKit
+#endif
 
 /// What the player needs to ask the engine for one torrent file.
 struct P2PSource: Sendable, Hashable {

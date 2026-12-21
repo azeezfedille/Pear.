@@ -1,5 +1,7 @@
 import SwiftUI
+#if canImport(UIKit)
 import UIKit
+#endif
 
 // MARK: - Mouse / trackpad click-drag scrolling
 
@@ -9,6 +11,8 @@ extension View {
     func pointerDragScroll() -> some View { self }
 }
 
+// On the Mac the scroll views scroll natively: `PointerInputHost` there (Platform/MacInput.swift) does nothing.
+#if canImport(UIKit)
 /// Put once on the app's root view. It installs one recognizer on the window that lets a mouse or trackpad
 /// click-drag scroll whatever scroll view is under the pointer, like a finger does.
 ///
@@ -216,3 +220,4 @@ final class PointerScrollDriver: NSObject, UIGestureRecognizerDelegate {
         momentumVelocity = 0
     }
 }
+#endif

@@ -1,6 +1,10 @@
 import SwiftUI
 import SafariServices
+#if canImport(UIKit)
 import UIKit
+#else
+import AppKit
+#endif
 
 private struct SeasonChip: Identifiable {
     let id: Int          // season number
@@ -1368,6 +1372,7 @@ private struct DetailWash: View {
     }
 }
 
+#if canImport(UIKit)
 private struct InteractivePopEnabler: UIViewControllerRepresentable {
     final class Controller: UIViewController {
         override func didMove(toParent parent: UIViewController?) {
@@ -1389,3 +1394,9 @@ private struct InteractivePopEnabler: UIViewControllerRepresentable {
     func makeUIViewController(context: Context) -> Controller { Controller() }
     func updateUIViewController(_ uiViewController: Controller, context: Context) {}
 }
+#else
+/// The swipe-back gesture is an iOS navigation controller feature; a Mac has the back button and ⌘[.
+private struct InteractivePopEnabler: View {
+    var body: some View { Color.clear.frame(width: 0, height: 0) }
+}
+#endif

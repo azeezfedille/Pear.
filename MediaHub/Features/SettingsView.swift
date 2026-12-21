@@ -12,6 +12,7 @@ struct SettingsView: View {
                 .navigationTitle("Settings")
                 .profileToolbar()
                 .scrollDismissesKeyboard(.interactively)
+                #if os(iOS)
                 .toolbar {
                     ToolbarItemGroup(placement: .keyboard) {
                         Spacer()
@@ -20,6 +21,7 @@ struct SettingsView: View {
                         }
                     }
                 }
+                #endif
         }
     }
 }

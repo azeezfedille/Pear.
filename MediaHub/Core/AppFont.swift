@@ -1,5 +1,9 @@
 import SwiftUI
+#if canImport(UIKit)
 import UIKit
+#else
+import AppKit
+#endif
 import CoreText
 
 /// The "Built-in font" switch in Settings (on by default). Observable, so every view that builds a font through
@@ -65,6 +69,7 @@ enum Archivo {
 
     /// UIKit-drawn text (navigation bar titles, bar buttons). SwiftUI text is covered by `Font.archivo`.
     static func installAppearance() {
+        #if canImport(UIKit)
         let on = FontPrefs.shared.enabled
         func attrs(_ weight: Font.Weight, _ size: CGFloat) -> [NSAttributedString.Key: Any]? {
             guard on, let f = UIFont(name: postScriptName(weight), size: size) else { return nil }
@@ -75,6 +80,7 @@ enum Archivo {
         nav.largeTitleTextAttributes = attrs(.bold, 34)
         UIBarButtonItem.appearance().setTitleTextAttributes(attrs(.medium, 17), for: .normal)
         UIBarButtonItem.appearance().setTitleTextAttributes(attrs(.medium, 17), for: .highlighted)
+        #endif
     }
 }
 

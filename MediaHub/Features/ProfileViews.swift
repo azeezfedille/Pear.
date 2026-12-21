@@ -142,8 +142,12 @@ struct ProfileToolbar: ViewModifier {
 
     /// Status bar / Dynamic Island height only (not the nav bar).
     private static var statusBar: CGFloat {
+        #if canImport(UIKit)
         let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
         return scene?.keyWindow?.safeAreaInsets.top ?? 47
+        #else
+        return 0    // a Mac window has no status bar
+        #endif
     }
 }
 

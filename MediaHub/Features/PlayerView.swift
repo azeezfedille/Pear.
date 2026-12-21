@@ -2160,6 +2160,7 @@ struct PlayerScreen: View {
     /// Media keys and the lock screen only reach an app whose audio session is a playback session. Set it only when it
     /// isn't one already, so a session the engine configured itself is left alone.
     private func activatePlaybackSession() {
+        #if os(iOS)
         let session = AVAudioSession.sharedInstance()
         guard session.category != .playback else { return }
         do {
@@ -2168,6 +2169,8 @@ struct PlayerScreen: View {
         } catch {
             // Playback still works without it. Only the media keys and the lock screen are affected.
         }
+        #endif
+        // A Mac needs no audio session: media keys reach the app through MPRemoteCommandCenter.
     }
 
     private func installRemoteCommands() {

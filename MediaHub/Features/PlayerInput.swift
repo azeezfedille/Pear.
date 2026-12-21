@@ -1,5 +1,7 @@
 import SwiftUI
+#if canImport(UIKit)
 import UIKit
+#endif
 
 struct PlayerKeyActions {
     var togglePlay: () -> Void
@@ -12,6 +14,8 @@ struct PlayerKeyActions {
     var enabled: () -> Bool
 }
 
+// The Mac's versions of the surface and the key input are in Platform/MacInput.swift.
+#if canImport(UIKit)
 /// Transparent full-screen surface under the player controls. Touch taps behave as before (tap the video to toggle the
 /// controls); a pointer click plays/pauses, hover brings the controls back, and a trackpad / mouse wheel adjusts the
 /// volume (vertical) or seeks (horizontal). The wheel is ignored while a panel is open so its lists scroll normally.
@@ -261,3 +265,4 @@ final class PlayerKeyController: UIViewController {
         }
     }
 }
+#endif

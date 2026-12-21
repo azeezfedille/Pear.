@@ -1,5 +1,9 @@
 import SwiftUI
+#if canImport(UIKit)
 import UIKit
+#else
+import AppKit
+#endif
 
 // Batch S3, watch party UI. Not compiled: the owner's CI builds it.
 

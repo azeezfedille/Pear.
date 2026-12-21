@@ -58,9 +58,11 @@ struct TrailerCard: View {
     }
 }
 
-/// In-app browser for opening a trailer.
+#if canImport(UIKit)
+/// In-app browser for opening a trailer. (The Mac's version, with its own close button, is in MacInput.swift.)
 struct SafariView: UIViewControllerRepresentable {
     let url: URL
     func makeUIViewController(context: Context) -> SFSafariViewController { SFSafariViewController(url: url) }
     func updateUIViewController(_ vc: SFSafariViewController, context: Context) {}
 }
+#endif

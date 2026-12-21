@@ -1,5 +1,9 @@
 import SwiftUI
+#if canImport(UIKit)
 import UIKit
+#else
+import AppKit
+#endif
 
 /// How the sidebar is drawn in the wide layout. Device-local: it never travels with Pear.pair or a backup.
 enum SidebarStyle: String, CaseIterable, Identifiable {
@@ -124,7 +128,12 @@ final class SourcePickerHost {
 @MainActor @Observable
 final class InputState {
     static let shared = InputState()
+    /// A Mac is always driven by a pointer.
+    #if os(macOS)
+    var pointerActive = true
+    #else
     var pointerActive = false
+    #endif
 }
 
 /// Requests raised by the menu bar (see `GoCommands`). The shell and `SearchView` observe these and act on them.
@@ -180,7 +189,11 @@ enum WideLayout {
     /// iPhone: only when the toggle is on and the phone is in landscape. The developer toggle always reports wide.
     static func isWide(size: CGSize, hSize: UserInterfaceSizeClass?, phoneOptIn: Bool) -> Bool {
         if simulatingPad { return true }
+        #if os(macOS)
+        return true    // the Mac window always gets the sidebar layout
+        #else
         if isPad { return hSize == .regular }
+        #endif
         return phoneOptIn && size.width > size.height
     }
 }

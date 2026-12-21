@@ -1,7 +1,11 @@
 import SwiftUI
 import AVFoundation
+#if os(iOS)
 import MediaPlayer
+#endif
 
+// The Mac's SystemVolume and SystemVolumeHost (Core Audio) are in Platform/MacInput.swift.
+#if os(iOS)
 // MARK: - System volume
 
 /// The device's output volume, the same one the hardware buttons change. Readable and settable from SwiftUI.
@@ -100,6 +104,7 @@ struct SystemVolumeHost: UIViewRepresentable {
         }
     }
 }
+#endif
 
 // MARK: - Pill content
 

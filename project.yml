@@ -3,6 +3,7 @@ options:
   bundleIdPrefix: com.mediahub
   deploymentTarget:
     iOS: "26.0"
+    macOS: "26.0"
 settings:
   base:
     SWIFT_VERSION: "5.0"
@@ -56,3 +57,46 @@ targets:
         INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
         TARGETED_DEVICE_FAMILY: "1,2"
         OTHER_LDFLAGS: "$(inherited) -lresolv"
+
+  # The native macOS app. Same sources as the iOS target: the Mac-only code sits behind #if os(macOS) (see
+  # MediaHub/Platform). Build it with the MediaHubMac scheme.
+  MediaHubMac:
+    type: application
+    platform: macOS
+    sources: [MediaHub]
+    dependencies:
+      - package: AetherEngine
+      # Same xcframework as iOS: build-xcframework.sh packs a macOS slice into it too.
+      - framework: Vendor/P2PCore.xcframework
+        embed: false
+      - sdk: Security.framework
+      - sdk: SystemConfiguration.framework
+      - sdk: CoreAudio.framework
+      - sdk: WebKit.framework
+    info:
+      path: Config/Info-macOS.plist
+      properties:
+        NSPrincipalClass: NSApplication
+        CFBundleDisplayName: "Pear."
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        LSMinimumSystemVersion: "$(MACOSX_DEPLOYMENT_TARGET)"
+        LSApplicationCategoryType: public.app-category.entertainment
+        NSLocalNetworkUsageDescription: "Pear connects to your Jellyfin or Plex server on your home network."
+        NSAppTransportSecurity:
+          NSAllowsArbitraryLoads: true
+          NSAllowsArbitraryLoadsForMedia: true
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.mediahub.pear
+        PRODUCT_NAME: Pear
+        MARKETING_VERSION: "0.1.2"
+        CURRENT_PROJECT_VERSION: "1"
+        GENERATE_INFOPLIST_FILE: YES
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        COMBINE_HIDPI_IMAGES: YES
+        OTHER_LDFLAGS: "$(inherited) -lresolv"
+        # Ad-hoc signed and not sandboxed: the player opens plain-http debrid links and the P2P engine listens locally.
+        CODE_SIGN_IDENTITY: "-"
+        CODE_SIGN_STYLE: Manual
+        ENABLE_HARDENED_RUNTIME: NO

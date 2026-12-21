@@ -1,5 +1,9 @@
 import SwiftUI
+#if canImport(UIKit)
 import UIKit
+#else
+import AppKit
+#endif
 
 /// Settings → Pear.pair (batch S1, the iOS counterpart of Kotlin's K3). Create or join an account, show a pair code for another
 /// device, see and remove devices, sync now, sign out and delete the account. It never shows a token or a URL.

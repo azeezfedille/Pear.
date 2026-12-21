@@ -217,7 +217,7 @@ struct RemoteImage: View {
         // A memory hit needs no placeholder, no fade and no task round trip. Lazy stacks recreate their cells
         // constantly while you scroll, so this is what keeps scrolling back over posters flicker-free and cheap.
         let shown = url.flatMap { ImageMemory.get($0, maxPixel: pixels) } ?? image
-        Color(.secondarySystemFill)
+        Color.pearPlaceholderFill
             .overlay {
                 if let shown {
                     Image(uiImage: shown).resizable().scaledToFill().transition(.opacity)

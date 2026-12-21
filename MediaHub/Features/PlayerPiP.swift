@@ -47,7 +47,9 @@ final class PiPController: NSObject {
         let c = AVPictureInPictureController(contentSource: .init(playerLayer: layer))
         c.delegate = self
         // Leaving the app while a video plays opens the window by itself, the way system players behave.
+        #if os(iOS)
         c.canStartPictureInPictureAutomaticallyFromInline = true
+        #endif
         possibleObservation = c.observe(\.isPictureInPicturePossible, options: [.initial, .new]) { [weak self] _, change in
             let possible = change.newValue ?? false
             Task { @MainActor in self?.isAvailable = possible }

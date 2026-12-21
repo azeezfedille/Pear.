@@ -1,5 +1,9 @@
 import SwiftUI
+#if canImport(UIKit)
 import UIKit
+#else
+import AppKit
+#endif
 import AetherEngine
 
 /// Reads fields off engine types by name. The engine's `TrackInfo` / `SubtitleCue` / `SubtitleImage` field

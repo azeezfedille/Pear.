@@ -1,5 +1,9 @@
 import SwiftUI
+#if canImport(UIKit)
 import UIKit
+#else
+import AppKit
+#endif
 
 /// Static look-and-feel constants. The accent colour itself is user-chosen: see `ThemeStore`.
 enum Theme {
@@ -29,8 +33,8 @@ final class ThemeStore {
     }
 
     var isSystem: Bool { hex == Theme.systemHex }
-    private static let neutral = Color(uiColor: UIColor { $0.userInterfaceStyle == .dark ? .white : .black })
-    private static let neutralInverse = Color(uiColor: UIColor { $0.userInterfaceStyle == .dark ? .black : .white })
+    private static let neutral = Color.pearDynamicGrey(dark: 1, light: 0)
+    private static let neutralInverse = Color.pearDynamicGrey(dark: 0, light: 1)
 
     var accent: Color {
         if isSystem { return Self.neutral }
@@ -38,9 +42,8 @@ final class ThemeStore {
     }
     /// A neighbouring hue, for gradients (progress bars, glows).
     var accent2: Color {
-        if isSystem { return Color(uiColor: UIColor { $0.userInterfaceStyle == .dark ? UIColor(white: 0.68, alpha: 1) : UIColor(white: 0.32, alpha: 1) }) }
-        var h: CGFloat = 0, s: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
-        UIColor(accent).getHue(&h, saturation: &s, brightness: &b, alpha: &a)
+        if isSystem { return Color.pearDynamicGrey(dark: 0.68, light: 0.32) }
+        let (h, s, b, _) = accent.pearHSBA
         // Near-white / grey accents have no hue to shift, so step the brightness down instead.
         if s < 0.12 { return Color(hue: 0, saturation: 0, brightness: Double(b > 0.5 ? max(b - 0.3, 0) : min(b + 0.3, 1))) }
         return Color(hue: Double((h + 0.1).truncatingRemainder(dividingBy: 1)), saturation: Double(min(s, 0.9)), brightness: Double(min(b + 0.1, 1)))
@@ -60,19 +63,18 @@ extension Color {
     }
     /// Black on light colours, white on dark ones (WCAG relative luminance).
     var contrastingForeground: Color {
-        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
-        UIColor(self).getRed(&r, green: &g, blue: &b, alpha: &a)
+        let (r, g, b, _) = pearRGBA
         func lin(_ c: CGFloat) -> CGFloat { c <= 0.03928 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4) }
         let lum = 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b)
         return lum > 0.5 ? .black : .white
     }
     var hexString: String {
-        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
-        UIColor(self).getRed(&r, green: &g, blue: &b, alpha: &a)
+        let (r, g, b, _) = pearRGBA
         return String(format: "#%02X%02X%02X", Int((r * 255).rounded()), Int((g * 255).rounded()), Int((b * 255).rounded()))
     }
 }
 
+#if canImport(UIKit)
 /// Which orientations the app may rotate to right now. The app's own mask is portrait on iPhone (landscape too once
 /// the landscape layout is switched on in Settings) and everything on iPad; the player narrows it to landscape.
 /// `AppDelegate` reports this mask to UIKit; `set` changes it and rotates the screen to match.
@@ -116,9 +118,33 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
     }
 }
 
+#else
+/// A Mac window has no orientation. The player still tells the layout it is open (the layout then holds still), so
+/// `set` only keeps that flag.
+enum OrientationLock {
+    static var appMask: UIInterfaceOrientationMask { .all }
+    static var mask: UIInterfaceOrientationMask = OrientationLock.appMask
+
+    @MainActor
+    static func set(_ new: UIInterfaceOrientationMask) {
+        mask = new
+        LayoutState.shared.playerOpen = (new == .landscape) && (new != appMask)
+    }
+}
+
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+}
+
+#endif
+
 @main
 struct MediaHubApp: App {
+    #if canImport(UIKit)
     @UIApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
+    #else
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
+    #endif
     @State private var store = AddonStore()
     @State private var history = WatchHistory()
     @State private var watchLog = WatchLog()
@@ -144,22 +170,43 @@ struct MediaHubApp: App {
         Task.detached(priority: .userInitiated) { _ = PearGeometry.shared }
     }
 
+    @ViewBuilder private var rootContent: some View {
+        RootView()
+            .background { PointerInputHost().allowsHitTesting(false) }
+            .fullScreenCover(isPresented: $showOnboarding) { OnboardingView { showOnboarding = false } }
+            #if os(macOS)
+            // The Mac draws full-screen covers (player, setup) itself, over the whole window. See CoverCenter.
+            .overlay { CoverHost() }
+            #endif
+            .environment(store).environment(history).environment(simkl).environment(pins).environment(theme)
+            .environment(profiles).environment(library).environment(sidebarPins).environment(watchLog).environment(libraryPrefs)
+            .environment(contentPrefs).environment(downloads).environment(connectivity).environment(mediaServers)
+            .environment(shellNav)
+            .preferredColorScheme(Theme.forceDark ? .dark : nil)
+            .pearLaunchScreen()
+            .font(.archivo(.body))
+    }
+
     var body: some Scene {
+        #if os(macOS)
         WindowGroup {
-            RootView()
-                .background { PointerInputHost().allowsHitTesting(false) }
-                .fullScreenCover(isPresented: $showOnboarding) { OnboardingView { showOnboarding = false } }
-                .environment(store).environment(history).environment(simkl).environment(pins).environment(theme)
-                .environment(profiles).environment(library).environment(sidebarPins).environment(watchLog).environment(libraryPrefs)
-                .environment(contentPrefs).environment(downloads).environment(connectivity).environment(mediaServers)
-                .environment(shellNav)
-                .preferredColorScheme(Theme.forceDark ? .dark : nil)
-                .pearLaunchScreen()
-                .font(.archivo(.body))
+            rootContent
+                .frame(minWidth: 960, minHeight: 600)
+        }
+        .defaultSize(width: 1360, height: 860)
+        .commands {
+            GoCommands(shellNav: shellNav)
+            // One window: the stores behind it are shared.
+            CommandGroup(replacing: .newItem) {}
+        }
+        #else
+        WindowGroup {
+            rootContent
         }
         .commands {
             GoCommands(shellNav: shellNav)
         }
+        #endif
     }
 }
 
@@ -237,10 +284,14 @@ struct RootView: View {
     /// Window size, seeded from the screen so the very first frame already picks the right sidebar width.
     /// In iPad mode this is the virtual window's size, not the phone's.
     @State private var size: CGSize = {
+        #if canImport(UIKit)
         let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
         let real = scene?.effectiveGeometry.coordinateSpace.bounds.size ?? .zero
         // iPad mode is landscape only, so its window is always the landscape one, whatever the phone reports yet.
         return WideLayout.simulatingPad ? WideLayout.padLandscapeSize : real
+        #else
+        return CGSize(width: 1360, height: 860)
+        #endif
     }()
 
     var body: some View {
@@ -372,7 +423,9 @@ struct RootView: View {
             Tab(value: s[3]) { TabPage(tab: s[3]) } label: { Label(s[3].title, systemImage: s[3].tabSymbol) }
             Tab(value: AppTab.search, role: .search) { SearchView() }
         }
+        #if os(iOS)
         .tabBarMinimizeBehavior(.onScrollDown)
+        #endif
         .onAppear {
             keepTabInBar()
             shellNav.current = tab
@@ -418,6 +471,7 @@ struct RootView: View {
 
 /// The real screen size and window safe areas, read from UIKit because the GeometryReader proxy can be stale
 /// after a rotation.
+#if canImport(UIKit)
 private enum VirtualPadMetrics {
     /// The screen in landscape. iPad mode only runs in landscape (see `OrientationLock.appMask`), so a size that
     /// still reads as portrait is the phone mid-rotation: it is turned the right way round instead of drawing a
@@ -435,6 +489,20 @@ private enum VirtualPadMetrics {
         return scene?.keyWindow?.safeAreaInsets ?? .zero
     }
 }
+
+#else
+private enum VirtualPadMetrics {
+    struct Insets { var top: CGFloat = 0, left: CGFloat = 0, bottom: CGFloat = 0, right: CGFloat = 0 }
+
+    static var screenSize: CGSize {
+        let size = NSScreen.main?.frame.size ?? CGSize(width: 1440, height: 900)
+        return CGSize(width: max(size.width, size.height), height: min(size.width, size.height))
+    }
+
+    static var safeAreaInsets: Insets { Insets() }
+}
+
+#endif
 
 /// Draws the app in a fixed iPad-sized window, scaled down and centred on black, while the developer's iPad mode is on.
 private struct VirtualPadWindow<Content: View>: View {

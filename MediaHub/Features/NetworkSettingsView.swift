@@ -1,27 +1,51 @@
 import SwiftUI
 
-/// Settings -> Playback -> Networks: which network you are on, whether sources are remembered per network, and what
-/// has been saved for each one.
+/// One-tap switch between saved networks. Shows nothing until there is something to switch to.
+struct NetworkPicker: View {
+    var body: some View {
+        let store = SavedNetworks.shared
+        let detected = Connectivity.shared.detected
+        if SavedNetworks.canChoose(detected), !store.networks.isEmpty {
+            Picker("Switch network", systemImage: "arrow.left.arrow.right", selection: Binding(
+                get: { store.network(for: Connectivity.shared.network.key)?.key },
+                set: { store.choose($0, for: detected) })) {
+                Text("Automatic").tag(String?.none)
+                ForEach(store.networks) { n in
+                    Label(n.name, systemImage: n.category.symbol).tag(Optional(n.key))
+                }
+            }
+            .pickerStyle(.menu)
+        }
+    }
+}
+
+/// Settings -> Playback -> Networks: name your networks, sort them into categories, switch between them, and see what
+/// is saved for each one.
 struct NetworkSettingsView: View {
     @Environment(PinnedSources.self) private var pins
     @AppStorage(PerNetwork.key) private var perNetwork = true
     @AppStorage(QualityPrefs.storageKey) private var qualityRaw = ""
-    @AppStorage(NetworkNames.storageKey) private var namesRaw = ""     // only read so the list refreshes after a rename
-    @State private var renaming: String?
-    @State private var draftName = ""
+    @State private var draft: Draft?
 
+    private struct Draft: Identifiable {
+        let id = UUID()
+        var key: String?
+        var name = ""
+        var category = NetworkCategory.home
+    }
+
+    private var store: SavedNetworks { .shared }
     private var current: NetworkIdentity { Connectivity.shared.network }
+    private var detected: NetworkIdentity { Connectivity.shared.detected }
 
-    /// Every network that has a pinned source or a quality filter saved.
-    private var savedKeys: [String] {
+    /// Keys with a pin or quality filter that the user has not named.
+    private var unnamedKeys: [String] {
         var keys = Set(pins.networksWithPins.map { $0.key })
         keys.formUnion(QualityPrefs.networkKeys(in: qualityRaw))
-        return keys.sorted { title(for: $0).localizedCaseInsensitiveCompare(title(for: $1)) == .orderedAscending }
+        return keys.filter { store.network(for: $0) == nil }.sorted()
     }
 
     private func title(for key: String) -> String {
-        _ = namesRaw
-        if let custom = NetworkNames.name(forKey: key) { return custom }
         if key == current.key { return current.name }
         switch key {
         case "cellular": return "Cellular"
@@ -32,7 +56,7 @@ struct NetworkSettingsView: View {
             if key.hasPrefix("ssid:") { return String(key.dropFirst(5)) }
             if key.hasPrefix("wifi:") { return "Wi-Fi (\(key.dropFirst(5)))" }
             if key.hasPrefix("wired:") { return "Ethernet (\(key.dropFirst(6)))" }
-            return key
+            return "Network"
         }
     }
 
@@ -41,81 +65,117 @@ struct NetworkSettingsView: View {
         let pinned = pins.networksWithPins.first { $0.key == key }?.count ?? 0
         if pinned > 0 { parts.append("\(pinned) pinned source\(pinned == 1 ? "" : "s")") }
         if QualityPrefs.networkKeys(in: qualityRaw).contains(key) { parts.append("quality filter") }
-        return parts.joined(separator: " · ")
+        return parts.isEmpty ? "Nothing saved yet" : parts.joined(separator: " · ")
     }
 
     var body: some View {
         Form {
             Section {
                 Toggle("Remember per network", isOn: $perNetwork)
-                HStack {
-                    Label("Current network", systemImage: "wifi")
-                    Spacer()
-                    Text(NetworkNames.name(for: current)).font(.archivo(.footnote)).foregroundStyle(.secondary)
+                LabeledContent("You're on", value: current.name)
+                NetworkPicker()
+                Button(SavedNetworks.canChoose(detected) ? "Add a network for this connection" : "Name this connection",
+                       systemImage: "plus") {
+                    draft = Draft(key: SavedNetworks.canChoose(detected) ? nil : detected.key)
                 }
+                .disabled(detected.kind == .other)
             } footer: {
-                Text("Pinned sources and the quality filter are saved for the network you are on, so a phone hotspot can use a lighter source than your home Wi-Fi. A pin you made before, or while this is off, still applies wherever a network has none of its own. Wi-Fi names need the system's permission, which sideloaded builds don't get; those networks are told apart by their router's address instead, and you can rename them here.")
+                Text("Pinned sources and the quality filter are saved for the network you're on. Your pick is remembered for this connection until you change it, here or in the Quality menu.")
             }
 
-            if perNetwork {
-                Section {
-                    if savedKeys.isEmpty {
-                        Text("Nothing saved yet. Pin a source or pick a quality filter while on a network and it shows up here.")
-                            .font(.archivo(.footnote)).foregroundStyle(.secondary)
-                    }
-                    ForEach(savedKeys, id: \.self) { key in
-                        VStack(alignment: .leading, spacing: 2) {
-                            HStack {
-                                Text(title(for: key)).font(.archivo(.body, weight: .semibold))
-                                if key == current.key {
-                                    Text("now").font(.archivo(.caption, weight: .bold)).foregroundStyle(.tint)
-                                }
-                            }
-                            Text(detail(for: key)).font(.archivo(.caption)).foregroundStyle(.secondary)
-                        }
-                        .swipeActions {
-                            Button("Forget", role: .destructive) { forget(key) }
-                            Button("Rename") { draftName = NetworkNames.name(forKey: key) ?? ""; renaming = key }
-                                .tint(.orange)
-                        }
-                    }
-                } header: {
-                    Text("Saved networks")
-                } footer: {
-                    if !savedKeys.isEmpty { Text("Swipe a network to rename it or forget what is saved for it.") }
+            #if os(iOS)
+            if !detected.key.hasPrefix("ssid:") {
+                Section("Why can't Pear. see my Wi-Fi name?") {
+                    Text("This is an iOS restriction, not a bug in Pear. iOS only shares the Wi-Fi name with apps that have a special Apple permission, which apps run through LiveContainer or sideloaded with a free Apple ID don't get. It also hides the router's MAC address. All Pear. can see is the router's local address, which many networks share (such as 192.168.1.1). So name your networks here, and switch if Pear. has the wrong one.")
+                        .font(.archivo(.footnote)).foregroundStyle(.secondary)
                 }
+            }
+            #endif
 
-                Section {
-                    Button("Rename the current network") {
-                        draftName = NetworkNames.name(forKey: current.key) ?? ""
-                        renaming = current.key
-                    }
-                    .disabled(current.kind == .other)
-                    Button("Forget everything saved per network", role: .destructive) {
-                        pins.clearAllNetworkPins()
-                        for key in QualityPrefs.networkKeys(in: qualityRaw) {
-                            qualityRaw = QualityPrefs.clearing(qualityRaw, networkKey: key)
+            ForEach(NetworkCategory.allCases) { category in
+                let list = store.networks.filter { $0.category == category }
+                if !list.isEmpty {
+                    Section(category.title) {
+                        ForEach(list) { n in
+                            row(n.key, name: n.name, symbol: category.symbol)
+                                .swipeActions {
+                                    Button("Forget", role: .destructive) { forget(n.key) }
+                                    Button("Edit") { draft = Draft(key: n.key, name: n.name, category: n.category) }
+                                        .tint(.orange)
+                                }
                         }
                     }
-                    .disabled(savedKeys.isEmpty)
+                }
+            }
+
+            if !unnamedKeys.isEmpty {
+                Section("Not named yet") {
+                    ForEach(unnamedKeys, id: \.self) { key in
+                        row(key, name: title(for: key), symbol: "questionmark.circle")
+                            .swipeActions {
+                                Button("Forget", role: .destructive) { forget(key) }
+                                Button("Name") { draft = Draft(key: key) }.tint(.orange)
+                            }
+                    }
                 }
             }
         }
         .navigationTitle("Networks")
         .navigationBarTitleDisplayMode(.inline)
-        .alert("Rename network", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
-            TextField("Name", text: $draftName)
-            Button("Save") {
-                if let key = renaming { NetworkNames.set(draftName, forKey: key) }
-                renaming = nil
+        .sheet(item: $draft) { _ in editor }
+    }
+
+    /// Tapping a saved network switches to it.
+    private func row(_ key: String, name: String, symbol: String) -> some View {
+        Button {
+            if store.network(for: key) != nil { store.choose(key, for: detected) }
+        } label: {
+            HStack {
+                Label {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(name)
+                        Text(detail(for: key)).font(.archivo(.caption)).foregroundStyle(.secondary)
+                    }
+                } icon: { Image(systemName: symbol) }
+                Spacer()
+                if key == current.key { Image(systemName: "checkmark").foregroundStyle(.tint) }
             }
-            Button("Cancel", role: .cancel) { renaming = nil }
-        } message: {
-            Text("Leave it empty to use the automatic name.")
+            .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
+    }
+
+    private var editor: some View {
+        let name = Binding(get: { draft?.name ?? "" }, set: { draft?.name = $0 })
+        let category = Binding(get: { draft?.category ?? .home }, set: { draft?.category = $0 })
+        return NavigationStack {
+            Form {
+                TextField("Name, such as Home or Office", text: name)
+                Picker("Category", selection: category) {
+                    ForEach(NetworkCategory.allCases) { Label($0.title, systemImage: $0.symbol).tag($0) }
+                }
+            }
+            .navigationTitle("Network")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { draft = nil } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Save") {
+                        if let d = draft {
+                            store.save(key: d.key, name: d.name.trimmingCharacters(in: .whitespacesAndNewlines),
+                                       category: d.category, detected: detected)
+                        }
+                        draft = nil
+                    }
+                    .disabled(name.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+            }
+        }
+        .presentationDetents([.medium])
     }
 
     private func forget(_ key: String) {
+        store.remove(key)
         pins.clearPins(forNetwork: key)
         qualityRaw = QualityPrefs.clearing(qualityRaw, networkKey: key)
     }

@@ -33,7 +33,9 @@ final class Connectivity {
     private(set) var isOnline: Bool?
     /// Which network the device is on right now (see `NetworkIdentity`). Observable, so views that depend on
     /// per-network settings refresh when the user moves between Wi-Fi, a hotspot and cellular.
-    private(set) var network = NetworkIdentity.unknown
+    var network: NetworkIdentity { SavedNetworks.shared.resolve(detected) }
+    /// The connection as the system reports it, before the user's choice of saved network.
+    private(set) var detected = NetworkIdentity.unknown
     @ObservationIgnored private let monitor = NWPathMonitor()
     @ObservationIgnored private let queue = DispatchQueue(label: "connectivity", qos: .utility)
 
@@ -57,7 +59,7 @@ final class Connectivity {
         let hasWiFi = fingerprint.kind == .wifi || fingerprint.kind == .hotspot
         let ssid = hasWiFi ? await NetworkIdentity.currentSSID() : nil
         let next = NetworkIdentity.make(fingerprint, ssid: ssid)
-        if next != network { network = next }
+        if next != detected { detected = next }
     }
 
     /// Waits (max ~1.5 s) for the first path so a fresh launch doesn't read "offline" by mistake.

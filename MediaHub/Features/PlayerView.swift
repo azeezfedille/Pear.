@@ -1641,7 +1641,7 @@ struct PlayerScreen: View {
 
     private var qualityNetworkName: String? {
         PerNetwork.enabled && Connectivity.shared.network.kind != .other
-            ? NetworkNames.name(for: Connectivity.shared.network) : nil
+            ? Connectivity.shared.network.name : nil
     }
 
     /// The add-on filter, then the quality filter.

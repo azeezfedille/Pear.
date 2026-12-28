@@ -927,7 +927,7 @@ struct DetailView: View {
 
     private var qualityNetworkName: String? {
         PerNetwork.enabled && Connectivity.shared.network.kind != .other
-            ? NetworkNames.name(for: Connectivity.shared.network) : nil
+            ? Connectivity.shared.network.name : nil
     }
 
     /// True when sources exist but the quality filter hides every one of them.
@@ -941,7 +941,7 @@ struct DetailView: View {
     private func pinnedTitle(_ addon: Addon) -> String {
         let base = "Pinned · \(addon.manifest.name)"
         guard let imdb = imdbID, pins.isNetworkPin(for: imdb) else { return base }
-        return base + " · " + NetworkNames.name(for: Connectivity.shared.network)
+        return base + " · " + Connectivity.shared.network.name
     }
 
     private var pinHint: String {

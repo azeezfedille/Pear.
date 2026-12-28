@@ -57,6 +57,7 @@ struct QualityFilterMenu: View {
     var networkName: String? = nil
     /// White-on-glass styling for the player; the default follows the system look.
     var onDark = false
+    @State private var managingNetworks = false
 
     private var offered: [StreamResolution] {
         let present = Set(groups.flatMap { $0.1 }.map(\.resolution))
@@ -90,6 +91,13 @@ struct QualityFilterMenu: View {
             } header: {
                 if let networkName { Text("Saved for \(networkName)") }
             }
+            if networkName != nil {
+                NetworkPicker()
+                // Not in the player: its panels can close under a sheet.
+                if !onDark {
+                    Button("Manage networks…", systemImage: "network") { managingNetworks = true }
+                }
+            }
             if filter.isActive {
                 Button("Clear filter", systemImage: "xmark.circle", role: .destructive) { filter = QualityFilter() }
             }
@@ -106,6 +114,13 @@ struct QualityFilterMenu: View {
             .background(onDark ? Color.white.opacity(filter.isActive ? 0.28 : 0.14)
                                : Color.secondary.opacity(filter.isActive ? 0.32 : 0.18), in: Capsule())
             .frame(maxWidth: 160)
+        }
+        .sheet(isPresented: $managingNetworks) {
+            NavigationStack {
+                NetworkSettingsView()
+                    .toolbar { Button("Done") { managingNetworks = false } }
+            }
+            .coversPages()
         }
     }
 }

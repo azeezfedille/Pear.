@@ -343,9 +343,39 @@ final class FeedCollapse {
 
     private func settle() {
         let p = progress
-        if !folded, p >= 0.35 { folded = true } else if folded, p <= 0.08 { folded = false }
+        let next: Bool = folded ? p > 0.08 : p >= 0.35
+        guard next != folded else { return }
+        folded = next
+        #if canImport(UIKit)
+        FoldFrames.shared.run(for: 0.5)
+        #endif
     }
 }
+
+#if canImport(UIKit)
+/// Keeps frames coming while the fold animates, so it runs to the end on its own after the scrolling stops instead
+/// of resting part way until the next scroll event.
+@MainActor
+private final class FoldFrames: NSObject {
+    static let shared = FoldFrames()
+    private var link: CADisplayLink?
+    private var end: CFTimeInterval = 0
+
+    func run(for duration: CFTimeInterval) {
+        end = CACurrentMediaTime() + duration
+        guard link == nil else { return }
+        let l = CADisplayLink(target: self, selector: #selector(tick))
+        l.add(to: .main, forMode: .common)
+        link = l
+    }
+
+    @objc private func tick() {
+        guard CACurrentMediaTime() >= end else { return }
+        link?.invalidate()
+        link = nil
+    }
+}
+#endif
 
 private struct FeedCollapseKey: EnvironmentKey { static let defaultValue: FeedCollapse? = nil }
 extension EnvironmentValues {

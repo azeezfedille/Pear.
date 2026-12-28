@@ -294,7 +294,7 @@ struct BackupSettingsView: View {
     private func applyBackup(_ data: Data) {
         do {
             let n = try SettingsBackup.restore(data)
-            theme.reload(); profiles.reload(); history.reload(); library.reload(); watchLog.reload(); pins.reload(); sidebarPins.reload(); libraryPrefs.reload()
+            theme.reload(); profiles.reload(); history.reload(); library.reload(); watchLog.reload(); pins.reload(); SavedNetworks.shared.reload(); sidebarPins.reload(); libraryPrefs.reload()
             contentPrefs.reload()
             NavConfig.shared.reload()
             Task { await store.reloadFromDefaults() }

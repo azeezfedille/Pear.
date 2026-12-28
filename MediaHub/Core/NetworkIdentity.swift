@@ -1,5 +1,6 @@
 import Foundation
 import Network
+import Observation
 #if os(iOS)
 import NetworkExtension
 #endif
@@ -74,30 +75,91 @@ struct NetworkIdentity: Equatable, Sendable {
     }
 }
 
-/// Names the user gave to networks (the automatic ones read like "Wi-Fi (192.168.1.1)"), stored by network key.
-/// Kept as one JSON string so Settings can watch it with `@AppStorage`.
-enum NetworkNames {
-    static let storageKey = "network.names"
+enum NetworkCategory: String, Codable, CaseIterable, Identifiable {
+    case home, work, travel, hotspot, other
+    var id: Self { self }
+    var title: String { rawValue.capitalized }
+    var symbol: String {
+        switch self {
+        case .home: "house.fill"
+        case .work: "briefcase.fill"
+        case .travel: "suitcase.fill"
+        case .hotspot: "personalhotspot"
+        case .other: "wifi"
+        }
+    }
+}
 
-    static func all() -> [String: String] {
-        guard let raw = UserDefaults.standard.string(forKey: storageKey),
-              let data = raw.data(using: .utf8),
-              let d = try? JSONDecoder().decode([String: String].self, from: data) else { return [:] }
-        return d
+/// A network the user named. `key` is what pins and the quality filter are saved under.
+struct SavedNetwork: Codable, Identifiable, Equatable {
+    let key: String
+    var name: String
+    var category: NetworkCategory
+    var id: String { key }
+}
+
+/// The user's networks, and which one they picked for each detected connection. iOS gives no reliable way to tell
+/// two routers with the same address apart, so the pick is the user's and is remembered until they change it.
+@MainActor @Observable
+final class SavedNetworks {
+    static let shared = SavedNetworks()
+    private(set) var networks: [SavedNetwork] = []
+    /// Detected network key -> saved network key.
+    private var choices: [String: String] = [:]
+
+    private init() { reload() }
+
+    func reload() {
+        let d = UserDefaults.standard
+        if let data = d.data(forKey: "network.saved") {
+            networks = (try? JSONDecoder().decode([SavedNetwork].self, from: data)) ?? []
+        } else {
+            // Names given before networks had categories were one JSON string: key -> name.
+            let old = d.string(forKey: "network.names")?.data(using: .utf8)
+                .flatMap { try? JSONDecoder().decode([String: String].self, from: $0) } ?? [:]
+            networks = old.map { SavedNetwork(key: $0.key, name: $0.value, category: .other) }
+        }
+        choices = d.data(forKey: "network.choices")
+            .flatMap { try? JSONDecoder().decode([String: String].self, from: $0) } ?? [:]
     }
 
-    static func name(for network: NetworkIdentity) -> String {
-        all()[network.key] ?? network.name
+    /// Cellular and offline are never ambiguous, so there is nothing to pick there.
+    static func canChoose(_ n: NetworkIdentity) -> Bool { n.kind == .wifi || n.kind == .hotspot || n.kind == .wired }
+
+    func network(for key: String) -> SavedNetwork? { networks.first { $0.key == key } }
+
+    /// The identity the rest of the app uses: the user's pick, else a saved network with the detected key.
+    func resolve(_ detected: NetworkIdentity) -> NetworkIdentity {
+        let picked = Self.canChoose(detected) ? choices[detected.key].flatMap { network(for: $0) } : nil
+        guard let n = picked ?? network(for: detected.key) else { return detected }
+        return NetworkIdentity(key: n.key, name: n.name, kind: detected.kind)
     }
 
-    static func name(forKey k: String) -> String? { all()[k] }
+    func choose(_ key: String?, for detected: NetworkIdentity) {
+        guard Self.canChoose(detected) else { return }
+        choices[detected.key] = key
+        persist()
+    }
 
-    static func set(_ name: String?, forKey k: String) {
-        var d = all()
-        let trimmed = name?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        if trimmed.isEmpty { d[k] = nil } else { d[k] = trimmed }
-        guard let data = try? JSONEncoder().encode(d), let out = String(data: data, encoding: .utf8) else { return }
-        UserDefaults.standard.set(out, forKey: storageKey)
+    /// Edits the network with `key`, or adds one when `key` is nil. A new network takes over the detected key if it
+    /// is still free, so whatever was already saved on this connection stays with it.
+    func save(key: String?, name: String, category: NetworkCategory, detected: NetworkIdentity) {
+        let k = key ?? (network(for: detected.key) == nil ? detected.key : "net:\(UUID().uuidString)")
+        let entry = SavedNetwork(key: k, name: name, category: category)
+        if let i = networks.firstIndex(where: { $0.key == k }) { networks[i] = entry } else { networks.append(entry) }
+        if key == nil, Self.canChoose(detected) { choices[detected.key] = k }
+        persist()
+    }
+
+    func remove(_ key: String) {
+        networks.removeAll { $0.key == key }
+        choices = choices.filter { $0.value != key }
+        persist()
+    }
+
+    private func persist() {
+        UserDefaults.standard.set(try? JSONEncoder().encode(networks), forKey: "network.saved")
+        UserDefaults.standard.set(try? JSONEncoder().encode(choices), forKey: "network.choices")
     }
 }
 

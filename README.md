@@ -131,7 +131,7 @@ Paste a manifest link and the add-on is in. Drag to reorder, switch off without 
 
 Swipe a source to **pin it to the top for that show**. Pear. remembers it and prefers the same source for the next episode.
 
-**Remembered per network.** A pin is saved for the network you are on, so a phone hotspot can use a lighter source than your home Wi-Fi, and a pin made on one network doesn't follow you to another. Pins made before this existed (or while the switch is off) still apply wherever a network has none of its own. Settings -> Playback -> Networks turns this on or off, shows what is saved for each network, and lets you rename or forget them. Wi-Fi names need an iOS permission that sideloaded builds can't get, so networks are then told apart by their router's address (shown as "Wi-Fi (192.168.1.1)") and a phone hotspot or cellular link by its type; give them your own names there.
+**Remembered per network.** A pin is saved for the network you are on, so a phone hotspot can use a lighter source than your home Wi-Fi, and a pin made on one network doesn't follow you to another. Pins made before this existed (or while the switch is off) still apply wherever a network has none of its own. Settings -> Playback -> Networks lets you name networks, sort them into categories and switch between them (also from the Quality menu). iOS only shares the Wi-Fi name with apps that have a special Apple permission, which LiveContainer and free sideloaded builds don't get, and it hides the router's MAC address. Such builds only see the router's local address, so if two networks share one, pick the right one yourself.
 
 **Filter by quality.** The Sources list (on the title page and in the player) has a **Quality** menu next to the add-on filter. Pick one or more of 4K, 1440p, 1080p, 720p, SD or Unlabelled, and/or HDR / Dolby Vision. Add-ons only describe streams in text, so the sizes are read from tags like "1080p" or "4K" in each stream's name. The choice is saved per network too, so you can keep 720p on the hotspot and 4K at home.
 
@@ -311,7 +311,7 @@ xcodegen
 open MediaHub.xcodeproj
 ```
 
-Run it on an iOS 26 simulator or device. For an unsigned IPA, run the manual **Build IPA** workflow from the GitHub Actions tab. It builds the Rust core with a Cargo cache (keyed on the Rust compiler version, so a runner update doesn't leave a stale cache behind), runs XcodeGen, builds Release and uploads `MediaHub.ipa`. The player engine is pinned to AetherEngine 7.13.0 in `project.yml`.
+Run it on an iOS 26 simulator or device. For an unsigned IPA, run the manual **Build IPA** workflow from the GitHub Actions tab. It builds the Rust core with a Cargo cache (keyed on the Rust compiler version, so a runner update doesn't leave a stale cache behind), runs XcodeGen, builds Release and uploads `MediaHub.ipa`. The player engine is pinned to AetherEngine 7.87.0 in `project.yml`.
 
 | | |
 |---|---|

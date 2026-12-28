@@ -5,7 +5,7 @@ struct AboutView: View {
     @AppStorage(WideLayout.simulateKey) private var ipadMode = false
 
     static var versionString: String {
-        let v = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.1.3"
+        let v = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.1.4"
         return "v\(v)"
     }
 

@@ -70,6 +70,8 @@ final class PartySession {
     private(set) var requests: [PartyRequest] = []
     private(set) var autoApprove = false
     private(set) var locked = false
+    /// Host: the stream itself goes to the room, not only the title. Off in every new party.
+    private(set) var shareStream = false
     /// The last line worth showing: a server error, or why the room ended.
     private(set) var notice: String?
 
@@ -400,6 +402,7 @@ final class PartySession {
         requests = []
         autoApprove = false
         locked = false
+        shareStream = false
         lastRev = -1
     }
 
@@ -471,6 +474,12 @@ final class PartySession {
         guard isHost else { return }
         autoApprove = on
         hostSend("autoApprove", ["on": on])
+    }
+
+    /// Takes effect with the next `load`; an open player sends one at once (`PartyHostAdapter.shareSettingChanged`).
+    func setShareStream(_ on: Bool) {
+        guard isHost else { return }
+        shareStream = on
     }
 
     // MARK: Guest commands

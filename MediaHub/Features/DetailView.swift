@@ -1099,7 +1099,7 @@ struct DetailView: View {
             .toolbar {
                 ToolbarItemGroup(placement: .topBarTrailing) {
                     if !streams.isEmpty {
-                        QualityFilterMenu(groups: streams, filter: qualityBinding, networkName: qualityNetworkName)
+                        QualityFilterButton(groups: SourceFilter.apply(streams, sourceFilter), filter: qualityBinding, networkName: qualityNetworkName)
                     }
                     if streams.count > 1 { AddonFilterMenu(groups: streams, selection: $sourceFilter) }
                 }
@@ -1280,7 +1280,7 @@ struct DetailView: View {
                 }
                 Spacer(minLength: 0)
                 if !streams.isEmpty {
-                    QualityFilterMenu(groups: streams, filter: qualityBinding, networkName: qualityNetworkName)
+                    QualityFilterButton(groups: SourceFilter.apply(streams, sourceFilter), filter: qualityBinding, networkName: qualityNetworkName)
                 }
                 if streams.count > 1 {
                     AddonFilterMenu(groups: streams, selection: $sourceFilter)

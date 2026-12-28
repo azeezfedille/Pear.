@@ -65,7 +65,7 @@ struct PartyView: View {
         } header: {
             Text("Host")
         } footer: {
-            Text("You pick what plays. Each guest plays it on their own device with their own add-ons.")
+            Text("You pick what plays. Guests use their own add-ons, unless you share your stream with them.")
         }
     }
 
@@ -108,7 +108,9 @@ struct PartyView: View {
             }
             LabeledContent("Status", value: statusText)
         } footer: {
-            Text("Share this code. Your stream is never sent to anyone: each guest finds the same title on their own device.")
+            Text(party.shareStream
+                 ? "Share this code. Anyone who joins gets your stream."
+                 : "Share this code. Each guest finds the same title on their own device.")
         }
 
         Section("Members") {
@@ -134,6 +136,12 @@ struct PartyView: View {
                 Toggle("Approve requests automatically", isOn: Binding(get: { party.autoApprove }, set: { party.setAutoApprove($0) }))
             } footer: {
                 Text("A locked party takes no new members. Guests' requests to play or pause are answered in the player.")
+            }
+
+            Section {
+                Toggle("Share my stream", isOn: Binding(get: { party.shareStream }, set: { party.setShareStream($0) }))
+            } footer: {
+                Text(Self.shareWarning)
             }
         }
 
@@ -182,6 +190,8 @@ struct PartyView: View {
             }
         }
     }
+
+    static let shareWarning = "Guests play your exact stream, with or without add-ons. The link uses your account and may carry your key, and some debrid services block or penalise sharing. Only for people you trust."
 
     private var statusText: String {
         switch party.phase {
@@ -315,6 +325,11 @@ struct PartyRoomPanel: View {
         VStack(alignment: .leading, spacing: 10) {
             Toggle("Lock party", isOn: Binding(get: { party.locked }, set: { party.setLocked($0) }))
             Toggle("Approve requests automatically", isOn: Binding(get: { party.autoApprove }, set: { party.setAutoApprove($0) }))
+            Toggle("Share my stream", isOn: Binding(get: { party.shareStream }, set: {
+                party.setShareStream($0)
+                adapter?.shareSettingChanged()
+            }))
+            Text(PartyView.shareWarning).font(.archivo(.footnote)).foregroundStyle(.white.opacity(0.65))
         }
         if !party.requests.isEmpty {
             VStack(alignment: .leading, spacing: 10) {

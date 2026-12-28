@@ -49,7 +49,7 @@ The app was created with the assistance of AI tools. They helped throughout the 
 | **Picture in Picture** | Opens automatically when you leave the app mid-video |
 | **Live TV and sports** | A Live page fed by your own Stremio add-ons, with its own TV and Sports views |
 | **Pear.pair (experimental)** | Keep profiles, history, library and progress in step across your devices, with no email or password |
-| **Watch party** | Play the same title together. Every guest streams it from their own add-ons, and no stream link is ever shared |
+| **Watch party** | Play the same title together. Every guest streams it from their own add-ons, or plays the host's stream when the host chooses to share it |
 | **Keyboard and pointer** | Shortcuts in the app and the player, a mouse or trackpad that scrolls and scrubs, and a tab bar you arrange yourself |
 | **In-app updates** | A card offers new releases, downloads them in the background and hands the IPA to your installer |
 | **Downloads** | Save movies, episodes or whole seasons to watch offline, with transfers that continue in the background |
@@ -141,7 +141,7 @@ For torrent sources, Pear. has its own engine: a Rust core built on [librqbit](h
 
 > Torrent streams connect directly to other peers, so they can see your IP address. Use a VPN. Nothing runs until you play a P2P stream.
 >
-> In a watch party a torrent is shared only as the same release, never as a link, and a guest can play it only when peer-to-peer is on for them.
+> In a watch party a torrent is shared only as the same release, never as a link, and a guest can play it only when peer-to-peer is on for them. With **Share my stream** on, the guest needs no add-on for it.
 
 ### Live TV and sports
 
@@ -186,7 +186,9 @@ When another device on your account is playing something, Home shows a card for 
 
 ### Watch party
 
-Watch party plays one title together. The host picks what plays, and each guest plays it on their own device with their own add-ons. The party shares a description of the title, never a stream link, so debrid links stay yours.
+Watch party plays one title together. The host picks what plays, and each guest plays it on their own device with their own add-ons. The party shares a description of the title, not a stream link, so debrid links stay yours.
+
+The host can switch on **Share my stream** (off in every new party) so guests play the exact same file, with or without add-ons. Jellyfin, Plex, live, downloaded and local-network streams are never shared. A shared link uses the host's account, so only use it with people you trust.
 
 - **Start or join** from Settings -> Watch party, from the card on the profile page, or from the **Watch Party** action on a poster. The host shares a six-character code, and guests enter it with a name. No account is needed.
 - **Finding the stream:** each guest's device picks the same add-on and release as the host's if it has it, then the same torrent (only with P2P on), then the guest's pinned source for the show, then the first playable stream from any add-on. The player says which source it chose and why when nothing matches.
@@ -317,7 +319,7 @@ Run it on an iOS 26 simulator or device. For an unsigned IPA, run the manual **B
 |---|---|
 | Display name | Pear. |
 | Bundle ID | `com.mediahub.pear` |
-| Version | 0.1.3 (build 1) |
+| Version | 0.1.4 (build 1) |
 | Deployment target | iOS 26.0 |
 | Devices | iPhone and iPad |
 

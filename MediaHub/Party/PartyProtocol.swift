@@ -4,8 +4,8 @@ import Foundation
 // The wire format from the plan (section 5) and cloud/CLOUD_API.md §3. Kotlin reads and writes the same JSON.
 // Reads ignore fields they do not know, so the server can add fields without breaking an older app.
 
-/// What a room plays: a description of a title, never a stream URL. Each guest resolves it through their own add-ons,
-/// because debrid links belong to one account.
+/// What a room plays: a description of a title. Each guest resolves it through their own add-ons, because debrid links
+/// belong to one account, unless the host switches on stream sharing (see `PartyShare`).
 struct PartySource: Codable, Equatable, Sendable {
     /// "movie" or "series".
     let type: String
@@ -19,8 +19,12 @@ struct PartySource: Codable, Equatable, Sendable {
     var signature: String? = nil
     var p2pHash: String? = nil
     var fileIdx: Int? = nil
-    /// Read when the server sends one. This app never sends one: no URLs over the party channel (K6).
+    /// Read when the server sends one. This app never sends one.
     var poster: String? = nil
+    /// The host's stream, only while the host shares it: the file link and its request headers, or a torrent's trackers.
+    var url: String? = nil
+    var headers: [String: String]? = nil
+    var trackers: [String]? = nil
 }
 
 /// The room's playback as the server keeps it. While playing, the position now is

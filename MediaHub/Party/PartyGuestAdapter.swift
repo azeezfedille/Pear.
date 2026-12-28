@@ -3,8 +3,8 @@ import Observation
 
 // Batch S2, watch party logic. Not compiled: the owner's CI builds it.
 
-/// Follows the room on this device. It opens the room's source through the viewer's own add-ons (`loadSource`, set by the
-/// room UI), then keeps the player on the room's clock. Play and pause follow the room. Small drift is corrected with a
+/// Follows the room on this device. It opens the room's source, the host's shared stream or else one from the viewer's own add-ons
+/// (`loadSource`, set by the room UI), then keeps the player on the room's clock. Play and pause follow the room. Small drift is corrected with a
 /// speed nudge (the same `engine.setRate` the speed slider uses), and large drift with a seek. The viewer's own speed
 /// setting is never changed here, only the engine's speed while the room is playing.
 @MainActor @Observable
@@ -114,6 +114,12 @@ final class PartyGuestAdapter: PartyRoomListener {
         guard attached, !busy, let state = latest else { return }
         busy = true
         defer { busy = false }
+
+        // The host stopped sharing: keep playing what is already open.
+        if let wanted = state.source, let open = loaded, open.hasSharedStream, !wanted.hasSharedStream,
+           wanted == open.withoutSharedStream {
+            loaded = wanted
+        }
 
         if let wanted = state.source, wanted != loaded {
             guard wanted != failed else { return }

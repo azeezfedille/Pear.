@@ -5,7 +5,7 @@ import Foundation
 /// Picks the stream a guest plays for the room's title, from the guest's own add-ons. The order:
 /// (1) the same add-on and release name as the host, (2) the same torrent, only when this device has P2P on,
 /// (3) the guest's pinned source for the show, (4) the first playable stream from any add-on.
-/// No URL ever comes from the room; everything here comes from this device's add-ons.
+/// Everything here comes from this device's add-ons. A stream the host shares is handled before this, by `PartyShare`.
 enum PartySourceResolver {
     enum Outcome {
         case found(PlayRequest, chip: String)
@@ -76,7 +76,7 @@ enum PartySourceResolver {
             if torrentSkipped {
                 return .unplayable(reason: "The host is watching a torrent. Turn on Peer-to-peer in Settings to play it.")
             }
-            return .unplayable(reason: "No playable source on this device for this title.")
+            return .unplayable(reason: "No playable source on this device for this title. The host can turn on \"Share my stream\".")
         }
 
         let request = PlayRequest(

@@ -1657,8 +1657,8 @@ struct PlayerScreen: View {
                     Text("Sources").font(.archivo(.title3, weight: .semibold))
                     Spacer()
                     if !sourceGroups.isEmpty {
-                        QualityFilterMenu(groups: sourceGroups, filter: qualityBinding,
-                                          networkName: qualityNetworkName, onDark: true)
+                        QualityFilterButton(groups: SourceFilter.apply(sourceGroups, sourceFilter), filter: qualityBinding,
+                                            networkName: qualityNetworkName, onDark: true)
                     }
                     if sourceGroups.count > 1 {
                         AddonFilterMenu(groups: sourceGroups, selection: $sourceFilter, onDark: true)
@@ -1956,6 +1956,7 @@ struct PlayerScreen: View {
             guestAdapter = guest
         } else if party.code != nil && party.isHost {
             let host = PartyHostAdapter(model: model)
+            host.onNotice = { flash($0) }
             host.attach()
             hostAdapter = host
         }
@@ -1970,30 +1971,39 @@ struct PlayerScreen: View {
         guestAdapter = nil
     }
 
-    /// Opens the room's source through this device's own add-ons, at the room's position. False when nothing plays here.
+    /// Opens the room's source at the room's position: the host's stream when they share it, else one from this device's
+    /// own add-ons (also the fallback when the host's link won't open here). False when nothing plays here.
     private func loadRoomSource(_ source: PartySource, at position: Double) async -> Bool {
+        if let shared = PartyShare.request(from: source) {
+            await startRoomSource(shared, chip: PartyShare.chip, at: position)
+            if model.error == nil { return true }
+        }
         switch await PartySourceResolver.resolve(source, addons: store.enabledAddons, pins: pins) {
         case .unplayable(let reason):
             partyReason = reason
             return false
         case .found(let request, let chip):
-            partyReason = nil
-            partyChip = chip
-            save()
-            let replacing = model.engine != nil
-            current = request
-            scrobbled = false
-            await model.start(request, resume: position, replacing: replacing, exact: true)
-            scheduleHide()
+            await startRoomSource(request, chip: chip, at: position)
             return true
         }
+    }
+
+    private func startRoomSource(_ request: PlayRequest, chip: String, at position: Double) async {
+        partyReason = nil
+        partyChip = chip
+        save()
+        let replacing = model.engine != nil
+        current = request
+        scrobbled = false
+        await model.start(request, resume: position, replacing: replacing, exact: true)
+        scheduleHide()
     }
 
     /// A guest's "Your source" line: which add-on's stream is playing. Tapping it opens the sources, and the room's position is kept.
     @ViewBuilder private var guestSourceLine: some View {
         if let chip = partyChip {
             Button { openSources() } label: {
-                Label("Your source: \(chip)", systemImage: "rectangle.stack")
+                Label(chip == PartyShare.chip ? chip : "Your source: \(chip)", systemImage: "rectangle.stack")
                     .font(.archivo(.footnote, weight: .semibold)).lineLimit(1)
                     .padding(.horizontal, 12).padding(.vertical, 7)
                     .background(.black.opacity(0.35), in: Capsule())

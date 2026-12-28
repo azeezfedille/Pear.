@@ -3,7 +3,7 @@ import Foundation
 // Batch S2, watch party logic. Not compiled: the owner's CI builds it.
 
 extension PartySource {
-    /// The room's description of what this device is playing. It carries no stream URL.
+    /// The room's description of what this device is playing. It carries no stream; `PartyShare` adds one.
     init(request: PlayRequest) {
         self.init(
             type: request.item.type == "series" ? "series" : "movie",

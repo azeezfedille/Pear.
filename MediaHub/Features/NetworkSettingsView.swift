@@ -80,7 +80,7 @@ struct NetworkSettingsView: View {
                 }
                 .disabled(detected.kind == .other)
             } footer: {
-                Text("Pinned sources and the quality filter are saved for the network you're on. Your pick is remembered for this connection until you change it, here or in the Quality menu.")
+                Text("Pinned sources and the quality filter are saved for the network you're on. Your pick is remembered for this connection until you change it, here or in the Quality filter.")
             }
 
             #if os(iOS)

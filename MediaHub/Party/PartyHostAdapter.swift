@@ -19,7 +19,15 @@ final class PartyHostAdapter: PartyRoomListener, PlayerTransportObserver {
     private let session: PartySession
     private let model: PlayerModel
     private var attached = false
-    private var source: PartySource?
+    /// What the player was last told to open, so it can be sent again when sharing is switched.
+    private var request: PlayRequest?
+    private var linkTask: Task<Void, Never>?
+    private var deliveryTask: Task<Void, Never>?
+    /// True while the link for `request` is looked up. The room may still hold the previous title, so nothing about the
+    /// player is sent until the new one has gone out.
+    private var holding = false
+    /// A line for the host, shown over the player.
+    var onNotice: ((String) -> Void)?
     /// Play or pause as the room was last told. A change made in the player is sent once, and a change the room made is not
     /// sent back.
     private var lastPlaying = false
@@ -59,11 +67,12 @@ final class PartyHostAdapter: PartyRoomListener, PlayerTransportObserver {
         stopSync()
         rateTask?.cancel()
         rateTask = nil
+        cancelLink()
     }
 
     /// Call when the host closes the player without ending the party: the room pauses, and the party stays open.
     func leavePlayer() {
-        if lastPlaying {
+        if lastPlaying || holding {
             lastPlaying = false
             session.pause(at: position)
         }
@@ -72,10 +81,79 @@ final class PartyHostAdapter: PartyRoomListener, PlayerTransportObserver {
 
     /// Call when the host starts a title. The room gets the title; the player's own play event starts it there.
     func loadSource(from request: PlayRequest, resumeAt: Double? = nil) {
-        let described = PartySource(request: request)
-        source = described
+        self.request = request
         lastPlaying = false
-        session.load(described, at: resumeAt)
+        publish(at: resumeAt, replay: false)
+    }
+
+    /// Call after the share switch changes while this player is open: the room gets the title again, with or without it.
+    func shareSettingChanged() {
+        guard attached else { return }
+        publish(at: position, replay: true)
+    }
+
+    /// Sends `request` to the room. `replay` is for a player that is already running and won't report a new play by itself.
+    private func publish(at start: Double?, replay: Bool) {
+        guard let request else { return }
+        cancelLink()
+        let described = PartySource(request: request)
+        guard session.shareStream else {
+            send(described, at: start, replay: replay)
+            return
+        }
+        if let torrent = PartyShare.torrent(described, for: request) {
+            send(torrent, at: start, replay: replay)
+            checkDelivery(of: torrent)
+            return
+        }
+        guard PartyShare.canLink(request) else {
+            send(described, at: start, replay: replay)
+            onNotice?("This stream can't be shared. Guests use their own add-ons.")
+            return
+        }
+        holding = true
+        linkTask = Task { @MainActor [weak self] in
+            let linked = await PartyShare.linked(described, for: request)
+            guard let self, !Task.isCancelled else { return }
+            self.holding = false
+            // The title may have played on while the link was looked up.
+            self.send(linked ?? described, at: self.model.isBuffering ? start : self.position, replay: true)
+            if let linked {
+                self.checkDelivery(of: linked)
+            } else {
+                self.onNotice?("Couldn't share this stream. Guests use their own add-ons.")
+            }
+        }
+    }
+
+    /// `load` leaves the room stopped, so a player that is already running says "play" again.
+    private func send(_ source: PartySource, at position: Double?, replay: Bool) {
+        session.load(source, at: position)
+        guard replay else { return }
+        lastPlaying = !model.isBuffering && model.isPlaying
+        if lastPlaying {
+            session.play(at: self.position)
+            startSync()
+        }
+    }
+
+    /// An older party server drops fields it doesn't list. Says so, instead of leaving guests without the stream.
+    private func checkDelivery(of sent: PartySource) {
+        deliveryTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(4))
+            guard let self, !Task.isCancelled, self.session.phase == .inRoom, let room = self.session.state?.source else { return }
+            if room.url != sent.url || room.headers != sent.headers || room.hasSharedStream != sent.hasSharedStream {
+                self.onNotice?("The party server didn't pass your stream on.")
+            }
+        }
+    }
+
+    private func cancelLink() {
+        linkTask?.cancel()
+        linkTask = nil
+        deliveryTask?.cancel()
+        deliveryTask = nil
+        holding = false
     }
 
     /// Approves or denies a guest's request. An approval also takes effect on this player.
@@ -104,7 +182,7 @@ final class PartyHostAdapter: PartyRoomListener, PlayerTransportObserver {
     }
 
     private func playbackChanged() {
-        guard attached else { return }
+        guard attached, !holding else { return }
         if model.isBuffering {
             // A new title resets the player to paused while it loads. The room hears about the play when it starts.
             if !model.isPlaying { lastPlaying = false }
@@ -133,13 +211,13 @@ final class PartyHostAdapter: PartyRoomListener, PlayerTransportObserver {
     // MARK: PlayerTransportObserver
 
     func playerDidSeek(to position: Double) {
-        guard attached else { return }
+        guard attached, !holding else { return }
         session.seek(to: position)
     }
 
     /// Speed changes come in while a slider is dragged, so only the last value is sent.
     func playerDidSetRate(_ rate: Double) {
-        guard attached else { return }
+        guard attached, !holding else { return }
         rateTask?.cancel()
         rateTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .milliseconds(300))
@@ -157,7 +235,7 @@ final class PartyHostAdapter: PartyRoomListener, PlayerTransportObserver {
             while true {
                 try? await Task.sleep(for: .seconds(15))
                 guard let self, !Task.isCancelled else { return }
-                if self.model.isPlaying { self.session.sync(at: self.position) }
+                if self.model.isPlaying, !self.holding { self.session.sync(at: self.position) }
             }
         }
     }
@@ -172,7 +250,7 @@ final class PartyHostAdapter: PartyRoomListener, PlayerTransportObserver {
     /// A state the room made on its own: a guest request that auto-approve applied. Echoes of this host's commands are older
     /// than its latest command, so they are dropped here.
     func partyStateChanged(_ state: PartyState) {
-        guard attached else { return }
+        guard attached, !holding else { return }
         guard state.at >= session.lastCommandServerMs else { return }
         guard !model.isBuffering, state.playing != model.isPlaying else { return }
         guard PartyTime.monotonic - lastToggleAt > 1.5 else { return }
@@ -180,6 +258,7 @@ final class PartyHostAdapter: PartyRoomListener, PlayerTransportObserver {
     }
 
     func partyRoomEnded() {
+        cancelLink()
         stopSync()
         rateTask?.cancel()
         rateTask = nil

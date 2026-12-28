@@ -469,3 +469,52 @@ struct ThemedTitle: Identifiable, Sendable {
     let genres: [String]
     var id: String { item.id }
 }
+
+struct DiscoverFilter: Codable, Equatable {
+    var kind = "movie"
+    var genres: Set<Int> = []
+    var decade = 0, minRating = 0, maxMinutes = 0      // 0 = any
+    var language = ""
+    var sort = DiscoverSort.popular.rawValue
+}
+
+extension TMDBClient {
+    struct Review: Decodable, Identifiable, Sendable {
+        struct Author: Decodable, Sendable { let rating: Double? }
+        let id: String, author: String, content: String
+        let authorDetails: Author?
+    }
+    private struct Reviews: Decodable { let results: [Review] }
+
+    func reviews(for id: String, type: String) async -> [Review] {
+        let k = type == "series" ? "tv" : "movie"
+        guard let tid = await tmdbIdentifier(for: id, type: type),
+              let r: Reviews = try? await get("/\(k)/\(tid)/reviews") else { return [] }
+        return Array(r.results.prefix(6))
+    }
+
+    func browse(_ f: DiscoverFilter, page: Int, rules: ContentRules) async throws -> [MetaPreview] {
+        let tv = f.kind == "tv"
+        let date = tv ? "first_air_date" : "primary_release_date"
+        var q = ["page": String(page), "include_adult": "false", "sort_by": "popularity.desc"]
+        if let x = rules.excludedGenreQuery { q["without_genres"] = x }
+        if !f.genres.isEmpty { q["with_genres"] = f.genres.sorted().map(String.init).joined(separator: "|") }
+        var until = ""
+        if f.sort == DiscoverSort.topRated.rawValue { q["sort_by"] = "vote_average.desc"; q["vote_count.gte"] = tv ? "200" : "500" }
+        if f.sort == DiscoverSort.newest.rawValue {
+            q["sort_by"] = date + ".desc"; q["vote_count.gte"] = "5"
+            until = String(Date.now.ISO8601Format().prefix(10))
+        }
+        if f.decade > 0 {
+            q[date + ".gte"] = "\(f.decade)-01-01"
+            let end = "\(f.decade + 9)-12-31"
+            until = until.isEmpty ? end : min(until, end)
+        }
+        if !until.isEmpty { q[date + ".lte"] = until }
+        if f.minRating > 0 { q["vote_average.gte"] = String(f.minRating); if q["vote_count.gte"] == nil { q["vote_count.gte"] = "100" } }
+        if f.maxMinutes > 0 { q["with_runtime.lte"] = String(f.maxMinutes); q["with_runtime.gte"] = "1" }
+        if !f.language.isEmpty { q["with_original_language"] = f.language }
+        let p: Page = try await get("/discover/\(f.kind)", q)
+        return p.results.map { preview($0, kind: f.kind) }
+    }
+}

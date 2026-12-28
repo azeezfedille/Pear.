@@ -41,6 +41,10 @@ jobs:
             p2p-core/uniffi-bindgen/Cargo.lock
           key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
       - run: brew install xcodegen && xcodegen
+      - name: Fetch packages and patch AetherEngine
+        run: |
+          xcodebuild -resolvePackageDependencies -project MediaHub.xcodeproj -scheme MediaHubMac -derivedDataPath build
+          python3 .github/scripts/patch-aetherengine.py
       - name: Build (ad-hoc signed)
         run: |
           xcodebuild -project MediaHub.xcodeproj -scheme MediaHubMac -configuration Release \

@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
-"""AetherEngine 7.87.0: Swift gives up type-checking one expression in a benchmark helper.
-Rewrite it with explicit types in the checked-out package. Delete once a release fixes it."""
+"""AetherEngine 7.87.0: two spots in a benchmark helper don't compile with Xcode 26.
+1. Swift gives up type-checking the key frame packet expression: rewrite it with explicit types.
+2. "sending 'key' risks causing data races": pass the values to median() instead of a key path.
+Rewrites the checked-out package. Delete once a release fixes both."""
 import os, re, stat
 
 path = "build/SourcePackages/checkouts/AetherEngine/Sources/AetherEngine/Diagnostics/PerFrameBenchmark.swift"
-new = """        var nals: [[UInt8]] = [[70, 1, 0x50], sei]
+
+packet = """        var nals: [[UInt8]] = [[70, 1, 0x50], sei]
         for i in 0 ..< 4 {
             var slice: [UInt8] = [38, 1]
             for j in 0 ..< sliceBytes / 4 {
@@ -25,11 +28,26 @@ new = """        var nals: [[UInt8]] = [[70, 1, 0x50], sei]
         return packet
     }
 """
+
+# (regex, replacement, expected number of matches)
+patches = [
+    (r"        let nals: \[\[UInt8\]\] = \[\[35 << 1.*?return nals\.flatMap \{ nal in.*?\n        \}\n    \}\n",
+     packet, 1),
+    (re.escape("func median(_ key: KeyPath<FrameUpscaler.StageTimes, Double>) -> Double {"),
+     "func median(_ values: [Double]) -> Double {", 1),
+    (re.escape("let sorted = steps.map { $0[keyPath: key] }.sorted()"),
+     "let sorted = values.sorted()", 1),
+    (re.escape(r"median(\.ml), median(\.edge)"),
+     "median(steps.map { $0.ml }), median(steps.map { $0.edge })", 1),
+    (re.escape(r"median(\.metalGPU)"),
+     "median(steps.map { $0.metalGPU })", 1),
+]
+
 source = open(path).read()
-pattern = r"        let nals: \[\[UInt8\]\] = \[\[35 << 1.*?return nals\.flatMap \{ nal in.*?\n        \}\n    \}\n"
-source, count = re.subn(pattern, lambda _: new, source, flags=re.S)
-if count != 1:
-    raise SystemExit("patch-aetherengine: the expected code was not found")
+for pattern, new, expected in patches:
+    source, count = re.subn(pattern, lambda _: new, source, flags=re.S)
+    if count != expected:
+        raise SystemExit(f"patch-aetherengine: the expected code was not found: {pattern}")
 os.chmod(path, os.stat(path).st_mode | stat.S_IWUSR)
 open(path, "w").write(source)
 print("Patched PerFrameBenchmark.swift")

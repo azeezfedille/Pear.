@@ -191,7 +191,7 @@ struct PartyView: View {
         }
     }
 
-    static let shareWarning = "Guests play your exact stream, with or without add-ons. The link uses your account and may carry your key, and some debrid services block or penalise sharing. Only for people you trust."
+    static let shareWarning = "Guests play your exact stream, with or without add-ons. This depends on your add-on and may not work with all of them. The link uses your account and may carry your key, and some debrid services block or penalise sharing. Only for people you trust."
 
     private var statusText: String {
         switch party.phase {

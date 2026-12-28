@@ -178,24 +178,40 @@ private struct QualityFilterPanel: View {
 
             if let networkName {
                 Divider()
-                HStack(spacing: 8) {
-                    Label("Saved for \(networkName)", systemImage: "network")
-                        .font(.archivo(.caption)).foregroundStyle(.secondary).lineLimit(1)
-                    Spacer(minLength: 0)
-                    NetworkPicker()
-                        .labelsHidden()
-                        .font(.archivo(.caption))
-                    if let onManageNetworks {
-                        Button(action: onManageNetworks) {
-                            Image(systemName: "gearshape").frame(width: 28, height: 28).contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Manage networks")
-                    }
-                }
+                networkRow(networkName)
             }
         }
         .padding(14)
+    }
+
+    /// One full-width line, so a long network name is cut short instead of squeezed into a column. Tapping it
+    /// switches or manages networks, when there is something to offer.
+    @ViewBuilder private func networkRow(_ name: String) -> some View {
+        let canSwitch = SavedNetworks.canChoose(Connectivity.shared.detected) && !SavedNetworks.shared.networks.isEmpty
+        let line = HStack(spacing: 6) {
+            Image(systemName: "network")
+            Text("Saved for \(name)").lineLimit(1).truncationMode(.tail)
+            Spacer(minLength: 0)
+            if canSwitch || onManageNetworks != nil {
+                Image(systemName: "chevron.up.chevron.down").foregroundStyle(theme.accent)
+            }
+        }
+        .font(.archivo(.footnote))
+        .foregroundStyle(.secondary)
+        .frame(minHeight: 28)
+        .contentShape(Rectangle())
+
+        if canSwitch || onManageNetworks != nil {
+            Menu {
+                NetworkPicker()
+                if let onManageNetworks {
+                    Button("Manage networks…", systemImage: "gearshape", action: onManageNetworks)
+                }
+            } label: { line }
+            .buttonStyle(.plain)
+        } else {
+            line
+        }
     }
 
     /// One choice. A choice with nothing behind it is dimmed, but can still be switched off.

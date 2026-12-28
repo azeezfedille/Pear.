@@ -188,7 +188,7 @@ When another device on your account is playing something, Home shows a card for 
 
 Watch party plays one title together. The host picks what plays, and each guest plays it on their own device with their own add-ons. The party shares a description of the title, not a stream link, so debrid links stay yours.
 
-The host can switch on **Share my stream** (off in every new party) so guests play the exact same file, with or without add-ons. Jellyfin, Plex, live, downloaded and local-network streams are never shared. A shared link uses the host's account, so only use it with people you trust.
+The host can switch on **Share my stream** (off in every new party) so guests play the exact same file, with or without add-ons. This depends on the add-on that provides the stream and may not work with all of them. Jellyfin, Plex, live, downloaded and local-network streams are never shared. A shared link uses the host's account, so only use it with people you trust.
 
 - **Start or join** from Settings -> Watch party, from the card on the profile page, or from the **Watch Party** action on a poster. The host shares a six-character code, and guests enter it with a name. No account is needed.
 - **Finding the stream:** each guest's device picks the same add-on and release as the host's if it has it, then the same torrent (only with P2P on), then the guest's pinned source for the show, then the first playable stream from any add-on. The player says which source it chose and why when nothing matches.

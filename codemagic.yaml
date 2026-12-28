@@ -1,0 +1,92 @@
+# Codemagic builds for Pear., mirroring .github/workflows/build.yml and build-mac.yml.
+# No Apple account needed: the IPA is unsigned (for sideloading) and the Mac app is ad-hoc signed.
+# There are no triggers, so both workflows are started by hand from the Codemagic UI.
+
+definitions:
+  environment: &environment
+    xcode: "26.6"
+  cache: &cache
+    cache_paths:
+      - $HOME/.cargo/registry
+      - $HOME/.cargo/git
+      - $CM_BUILD_DIR/p2p-core/target
+      - $CM_BUILD_DIR/p2p-core/uniffi-bindgen/target
+      - $CM_BUILD_DIR/p2p-core/Cargo.lock
+      - $CM_BUILD_DIR/p2p-core/uniffi-bindgen/Cargo.lock
+  scripts:
+    - &install_rust
+      name: Install Rust
+      script: |
+        set -euo pipefail
+        export PATH="$HOME/.cargo/bin:$PATH"
+        if ! command -v rustup >/dev/null; then
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+            | RUSTUP_INIT_SKIP_PATH_CHECK=yes sh -s -- -y --profile minimal --no-modify-path
+        fi
+        rustup default stable
+        echo "PATH=$PATH" >> "$CM_ENV"
+        rustc -V
+    # Must run before XcodeGen: it creates Vendor/P2PCore.xcframework and the Swift bindings.
+    - &build_p2p
+      name: Build P2PCore.xcframework
+      script: bash ./p2p-core/scripts/build-xcframework.sh
+    - &generate_project
+      name: Generate the Xcode project
+      script: |
+        set -euo pipefail
+        curl -sSfLo /tmp/xcodegen.zip https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip
+        echo "85a9fc411a8d0c1679093b9cd56f6cc4d6b360758eb8a0819cc730e10730f63b  /tmp/xcodegen.zip" | shasum -a 256 -c -
+        unzip -qo /tmp/xcodegen.zip -d /tmp
+        /tmp/xcodegen/bin/xcodegen
+
+workflows:
+  ios-unsigned-ipa:
+    name: iOS unsigned IPA
+    instance_type: mac_mini_m2
+    max_build_duration: 90
+    environment: *environment
+    cache: *cache
+    scripts:
+      - *install_rust
+      - *build_p2p
+      - *generate_project
+      - name: Build (unsigned)
+        script: |
+          set -euo pipefail
+          xcodebuild -project MediaHub.xcodeproj -scheme MediaHub -configuration Release \
+            -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build
+      - name: Package IPA
+        script: |
+          set -euo pipefail
+          rm -rf Payload MediaHub.ipa
+          mkdir Payload
+          cp -R build/Build/Products/Release-iphoneos/MediaHub.app Payload/
+          zip -qr MediaHub.ipa Payload
+    artifacts:
+      - MediaHub.ipa
+
+  macos-app:
+    name: macOS app
+    instance_type: mac_mini_m2
+    max_build_duration: 90
+    environment: *environment
+    cache: *cache
+    scripts:
+      - *install_rust
+      - *build_p2p
+      - *generate_project
+      - name: Build (ad-hoc signed)
+        script: |
+          set -euo pipefail
+          xcodebuild -project MediaHub.xcodeproj -scheme MediaHubMac -configuration Release \
+            -destination 'generic/platform=macOS' -derivedDataPath build \
+            CODE_SIGN_IDENTITY="-" CODE_SIGNING_ALLOWED=YES build
+      - name: Package
+        script: |
+          set -euo pipefail
+          APP=build/Build/Products/Release/Pear.app
+          lipo -archs "$APP/Contents/MacOS/Pear"
+          ditto -c -k --keepParent "$APP" Pear-macOS.zip
+    artifacts:
+      - Pear-macOS.zip

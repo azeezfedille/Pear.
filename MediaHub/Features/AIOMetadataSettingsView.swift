@@ -33,7 +33,11 @@ struct AIOMetadataSettingsView: View {
         .listStyle(.insetGrouped)
         .navigationTitle("AIOMetadata")
         .navigationBarTitleDisplayMode(.inline)
+        #if os(macOS)
+        .searchable(text: $query, prompt: "Search catalogues")
+        #else
         .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .automatic), prompt: "Search catalogues")
+        #endif
         .scrollDismissesKeyboard(.interactively)
     }
 

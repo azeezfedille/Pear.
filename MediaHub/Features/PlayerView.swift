@@ -740,9 +740,8 @@ struct PlayerScreen: View {
         self.partyGuest = partyGuest
     }
 
-    var body: some View {
-        let hideCursor: Bool = !showControls && InputState.shared.pointerActive && model.isPlaying
-        return ZStack {
+    private var layers: some View {
+        ZStack {
             Color.black.ignoresSafeArea()
             if let engine = model.engine {
                 // The surface keeps exactly the modifiers it had before the aspect option (just ignoresSafeArea).
@@ -790,7 +789,12 @@ struct PlayerScreen: View {
             if partyWaiting { partyWaitingCard.transition(.opacity) }
             if launching && model.error == nil && !partyWaiting { launchOverlay.transition(.opacity) }
             if (model.error != nil || (showControls && !launching)) && !partyWaiting { controls.transition(.opacity) }
-            if !showEpisodes && !showSubtitles && !showSources && !showSpeed && !showDisplay && !showInfo && !showParty && !partyGuest && model.error == nil { skipLayer }
+            if showsSkipLayer { skipLayer }
+            panels
+        }
+    }
+
+    @ViewBuilder private var panels: some View {
             if showEpisodes, let provider { episodePanel(provider).transition(.move(edge: .bottom).combined(with: .opacity)) }
             if showSubtitles { subtitlePanel.transition(.move(edge: .trailing).combined(with: .opacity)) }
             if showSources { sourcesPanel.transition(.move(edge: .trailing).combined(with: .opacity)) }
@@ -800,7 +804,18 @@ struct PlayerScreen: View {
             if showParty, party.code != nil { partyPanel.transition(.move(edge: .trailing).combined(with: .opacity)) }
             if let e = model.error { errorCard(e) }
             if let n = notice { toast(n) }
-        }
+    }
+
+    private var showsNoPanel: Bool {
+        let open: [Bool] = [showEpisodes, showSubtitles, showSources, showSpeed, showDisplay, showInfo, showParty]
+        return !open.contains(true)
+    }
+
+    private var showsSkipLayer: Bool { showsNoPanel && !partyGuest && model.error == nil }
+
+    private var screen: some View {
+        let hideCursor: Bool = !showControls && InputState.shared.pointerActive && model.isPlaying
+        return layers
         .preferredColorScheme(.dark)
         #if os(macOS)
         .pointerVisibility(hideCursor ? .hidden : .visible)
@@ -832,6 +847,10 @@ struct PlayerScreen: View {
                 try? await Task.sleep(for: .seconds(SyncRules.presenceBeatSeconds))
             }
         }
+    }
+
+    var body: some View {
+        screen
         .onChange(of: model.isPlaying) { _, playing in
             if playing && !scrobbled { scrobbled = true; if libraryPrefs.usesSimkl(simkl), !current.isLive { simkl.scrobble("start", current, progress: 0) } }
             if playing && launching { withAnimation(.easeOut(duration: 0.25)) { launching = false } }
@@ -883,7 +902,7 @@ struct PlayerScreen: View {
         }
         .onChange(of: anyPanelOpen) { _, _ in focusTick += 1 }
         // Another panel takes over: the pill goes back to its icons.
-        .onChange(of: showEpisodes || showSubtitles || showSources || showSpeed || showDisplay || showInfo || showParty) { _, open in
+        .onChange(of: !showsNoPanel) { _, open in
             if open { volumeTask?.cancel(); pillTask?.cancel(); showVolume = false; pillExpanded = false }
         }
         // Hardware buttons (or the mute tap) while the pill is open count as adjusting: the 3 s countdown restarts.

@@ -343,7 +343,9 @@ struct HomeView: View {
         }
         .ignoresSafeArea(edges: .top)
         .navigationBarTitleDisplayMode(.inline)
+        #if !os(macOS)
         .toolbarBackgroundVisibility(.hidden, for: .navigationBar)
+        #endif
         .scrollEdgeEffectHidden(true, for: .top)
         .profileToolbar(logo: true)
         .scrollIndicators(.hidden)

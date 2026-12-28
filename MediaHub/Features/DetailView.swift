@@ -253,7 +253,9 @@ struct DetailView: View {
             .zIndex(10)
             .ignoresSafeArea(.container, edges: .bottom)
             .navigationBarBackButtonHidden(true)
+            #if !os(macOS)
             .toolbar(.hidden, for: .navigationBar)
+            #endif
             .task(id: posterURL) { await updateTint() }
             .onAppear {
                 detailFold.expand()

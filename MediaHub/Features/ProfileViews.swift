@@ -70,7 +70,12 @@ struct ProfileToolbar: ViewModifier {
     @ViewBuilder
     func body(content: Content) -> some View {
         if wide {
-            if logo { content.toolbar(.hidden, for: .navigationBar) } else { content }
+            if logo {
+                content
+                    #if !os(macOS)
+                    .toolbar(.hidden, for: .navigationBar)
+                    #endif
+            } else { content }
         } else if logo { home(content) } else { standard(content) }
     }
 
@@ -99,7 +104,9 @@ struct ProfileToolbar: ViewModifier {
             } action: { _, new in progress = new }
             .onAppear { onScreen = true }
             .onDisappear { onScreen = false }
+            #if !os(macOS)
             .toolbar(.hidden, for: .navigationBar)
+            #endif
             .overlay(alignment: .top) { homeHeader }
             .sheet(isPresented: $showing) { ProfileSheet() }
     }

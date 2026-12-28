@@ -42,11 +42,10 @@ targets:
         # Landscape must be declared here or the app can't rotate into it.
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
         UISupportedInterfaceOrientations~ipad: [UIInterfaceOrientationPortrait, UIInterfaceOrientationPortraitUpsideDown, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
-        # Many debrid links are plain http://. The player engine fetches with URLSession (not AVFoundation),
-        # so it needs the general exception; the ForMedia key alone only covers AVPlayer.
+        # Many debrid links are plain http://. The player engine fetches with URLSession (not AVFoundation).
+        # Do not add ForMedia, InWebContent or LocalNetworking keys: any of them makes iOS ignore ArbitraryLoads.
         NSAppTransportSecurity:
           NSAllowsArbitraryLoads: true
-          NSAllowsArbitraryLoadsForMedia: true
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.mediahub.pear
@@ -85,7 +84,6 @@ targets:
         NSLocalNetworkUsageDescription: "Pear connects to your Jellyfin or Plex server on your home network."
         NSAppTransportSecurity:
           NSAllowsArbitraryLoads: true
-          NSAllowsArbitraryLoadsForMedia: true
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.mediahub.pear

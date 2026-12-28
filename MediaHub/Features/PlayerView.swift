@@ -112,6 +112,23 @@ final class PlayerModel {
         preferredAudioLanguage = lang
     }
 
+    /// Sent when the add-on doesn't name one. Many hosts and IPTV panels refuse requests with no, or an unfamiliar,
+    /// User-Agent, while accepting the same link from an external player.
+    private static let playerUserAgent = "VLC/3.0.21 LibVLC/3.0.21"
+    /// Bumped by every `start`, so an older one that is still waiting or loading gives up.
+    @ObservationIgnored private var generation = 0
+    /// True while `start` owns failures; the engine's `.error` state is not shown until it gives up.
+    @ObservationIgnored private var opening = false
+    /// The request that has already had its automatic reopen (or ran out of attempts).
+    @ObservationIgnored private var recoveredID: UUID?
+
+    /// The error card's "Try again".
+    func retry() async {
+        guard let r = lastRequest else { return }
+        recoveredID = nil
+        await start(r, resume: playhead.position, replacing: true, exact: true)
+    }
+
     /// `replacing`: the engine is already playing something else (episode switch).
     func start(_ r: PlayRequest, resume: Double?, replacing: Bool = false, exact: Bool = false) async {
         guard !isShutDown else { return }
@@ -134,42 +151,73 @@ final class PlayerModel {
         if wasDropped, keptDuration > 0 { playhead.duration = keptDuration }
         if startAt > 0 { playhead.position = startAt; holdPosition = startAt }      // seek bar holds the resume point while loading
         updateNowPlaying()
-        do {
-            // An open PiP window survives a next-episode load only if the engine is not stopped in between: it hands the item over in place.
-            if replacing, !engine.pictureInPictureActive { engine.stop() }
-            var url = r.url
-            if let src = r.p2p {
-                // Spinner stays up while peers are found; initial buffering is the same state as for any slow source.
-                url = try await P2PManager.shared.open(src)
-                // The screen may have been closed while peers were being found.
-                if isShutDown { P2PManager.shared.stop(); engine.stop(); return }
-            } else {
-                P2PManager.shared.stop() // switched from a torrent to a direct source: tear the engine down
+        generation += 1
+        let mine = generation
+        opening = true
+        defer { if mine == generation { opening = false } }
+        // Torrents and downloaded files get one attempt; web links get three, each asking a little differently.
+        let attempts = r.p2p == nil && !r.url.isFileURL ? 3 : 1
+        let began = Date.now
+        var attempt = 1
+        while true {
+            do {
+                // An open PiP window survives a next-episode load only if the engine is not stopped in between: it hands the item over in place.
+                if (replacing || attempt > 1), !engine.pictureInPictureActive { engine.stop() }
+                var url = r.url
+                if let src = r.p2p {
+                    // Spinner stays up while peers are found; initial buffering is the same state as for any slow source.
+                    url = try await P2PManager.shared.open(src)
+                    // The screen may have been closed while peers were being found.
+                    if isShutDown { P2PManager.shared.stop(); engine.stop(); return }
+                } else {
+                    P2PManager.shared.stop() // switched from a torrent to a direct source: tear the engine down
+                }
+                // 1: as a media player. 2: with only the add-on's headers. 3: as a media player again.
+                var headers = r.headers
+                if attempt != 2, r.p2p == nil, !headers.keys.contains(where: { $0.lowercased() == "user-agent" }) {
+                    headers["User-Agent"] = Self.playerUserAgent
+                }
+                var options = LoadOptions(httpHeaders: headers)
+                // ~10 min of look-ahead (150 x ~4 s segments). That is the largest window the engine accepts without
+                // opting out of its 2 GiB retention cap, so a seek or a reconnect never competes with a whole-film
+                // download for bandwidth. Raise it if you'd rather trade disk and data for a longer cushion.
+                options.forwardBufferSegments = 150
+                // Remote files: cap the open-time probe (engine defaults are 50 MB / 60 s, tuned for local disk).
+                // Retries keep the engine's defaults, for files that need a longer look before they open.
+                if attempt == 1 {
+                    options.probesize = 16 * 1024 * 1024
+                    options.maxAnalyzeDuration = 10 * 1_000_000
+                }
+                if r.p2p != nil {
+                    // Torrent: smaller probe and ~3 min look-ahead, so the swarm isn't pulled far ahead of playback.
+                    options.probesize = 8 * 1024 * 1024
+                    options.forwardBufferSegments = PowerMode.shared.saving ? 20 : 40
+                }
+                // Open straight at the resume point. Loading at 0:00, playing, then seeking made the engine fetch the
+                // head of the file, throw it away, and restart its producer at the target: the cut-and-reload on resume.
+                try await engine.load(url: url, startPosition: startAt, options: options)
+                // The screen may have been closed while the source was loading.
+                if isShutDown { engine.stop(); return }
+                if mine != generation { return }
+                engine.play()
+                return
+            } catch {
+                if error is CancellationError || isShutDown || mine != generation { return }
+                // Don't keep someone waiting on a source that is slow to fail.
+                if attempt < attempts, Date.now.timeIntervalSince(began) < 30 {
+                    // The pause lets a server with a one-connection limit free the last one.
+                    try? await Task.sleep(for: .seconds(attempt == 1 ? 1.5 : 3))
+                    if isShutDown || mine != generation { return }
+                    attempt += 1
+                    setBuffering(true)
+                    continue
+                }
+                holdPosition = nil
+                recoveredID = r.id
+                self.error = error.localizedDescription
+                setBuffering(false)
+                return
             }
-            var options = LoadOptions(httpHeaders: r.headers)
-            // ~10 min of look-ahead (150 x ~4 s segments). That is the largest window the engine accepts without
-            // opting out of its 2 GiB retention cap, so a seek or a reconnect never competes with a whole-film
-            // download for bandwidth. Raise it if you'd rather trade disk and data for a longer cushion.
-            options.forwardBufferSegments = 150
-            // Remote files: cap the open-time probe (engine defaults are 50 MB / 60 s, tuned for local disk).
-            options.probesize = 16 * 1024 * 1024
-            options.maxAnalyzeDuration = 10 * 1_000_000
-            if r.p2p != nil {
-                // Torrent: smaller probe and ~3 min look-ahead, so the swarm isn't pulled far ahead of playback.
-                options.probesize = 8 * 1024 * 1024
-                options.forwardBufferSegments = PowerMode.shared.saving ? 20 : 40
-            }
-            // Open straight at the resume point. Loading at 0:00, playing, then seeking made the engine fetch the
-            // head of the file, throw it away, and restart its producer at the target: the cut-and-reload on resume.
-            try await engine.load(url: url, startPosition: startAt, options: options)
-            // The screen may have been closed while the source was loading.
-            if isShutDown { engine.stop(); return }
-            engine.play()
-        } catch {
-            holdPosition = nil
-            if error is CancellationError || isShutDown { return }
-            self.error = error.localizedDescription
-            setBuffering(false)
         }
     }
 
@@ -202,7 +250,19 @@ final class PlayerModel {
             case .paused: holdPosition = nil; P2PManager.shared.playbackChanged(false); isPlaying = false; isPaused = true; setBuffering(false); rateStale = rate != 1
             case .loading, .seeking: P2PManager.shared.playbackChanged(true); isPaused = false; setBuffering(true); rateStale = rate != 1
             case .ended: holdPosition = nil; P2PManager.shared.playbackChanged(false); isPlaying = false; isPaused = false; setBuffering(false); didEnd = true
-            case .error: holdPosition = nil; P2PManager.shared.playbackChanged(false); isPlaying = false; isPaused = false; setBuffering(false); error = "Playback failed (\(String(describing: s)))."
+            case .error:
+                if opening { break } // `start` is still trying
+                P2PManager.shared.playbackChanged(false); isPlaying = false; isPaused = false
+                // A link that drops during or just after opening gets one silent reopen where it left off.
+                if let r = lastRequest, r.p2p == nil, !r.url.isFileURL, recoveredID != r.id {
+                    recoveredID = r.id
+                    let at = playhead.position
+                    setBuffering(true)
+                    Task { await self.start(r, resume: at, replacing: true, exact: true) }
+                } else {
+                    holdPosition = nil; setBuffering(false)
+                    error = engine.errorInfo?.message ?? "Playback failed."
+                }
             default: break
             }
             updateNowPlaying()
@@ -1913,6 +1973,8 @@ struct PlayerScreen: View {
             Text(message).font(.archivo(.footnote)).multilineTextAlignment(.center).textSelection(.enabled)
             Text("The link may have expired or the server may be refusing the request. Try another source, or open this one in another player.")
                 .font(.archivo(.caption)).foregroundStyle(.secondary).multilineTextAlignment(.center)
+            Button("Try again") { Task { await model.retry() } }
+                .buttonStyle(.glassProminent)
             HStack {
                 Button("Open in VLC") { open("vlc-x-callback://x-callback-url/stream?url=") }
                 Button("Open in Infuse") { open("infuse://x-callback-url/play?url=") }

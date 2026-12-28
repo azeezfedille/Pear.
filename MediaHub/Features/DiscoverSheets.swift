@@ -12,6 +12,18 @@ struct DiscoverArt: View {
     }
 }
 
+struct DiscoverPoster: View {
+    let url: URL?
+    @State private var image: UIImage?
+    var body: some View {
+        Color.secondary.opacity(0.15)
+            .frame(width: 84, height: 126)
+            .overlay { if let image { Image(uiImage: image).resizable().scaledToFill() } }
+            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .task(id: url) { if let url { image = await ImagePipeline.shared.image(for: url, maxPixel: 400) } }
+    }
+}
+
 struct DiscoverFilterSheet: View {
     @Binding var filter: DiscoverFilter
     let genres: [TMDBClient.Genre]

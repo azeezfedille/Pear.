@@ -41,11 +41,36 @@ jobs:
             p2p-core/uniffi-bindgen/Cargo.lock
           key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
       - run: brew install xcodegen && xcodegen
+      # Xcode's compilation cache is keyed on file contents, so it survives the fresh checkout. An unchanged
+      # AetherEngine is reused instead of compiled again.
+      - name: Xcode compiler id
+        id: xcode
+        run: echo "id=$(xcodebuild -version | shasum | cut -c1-16)" >> "$GITHUB_OUTPUT"
+      - name: Restore compilation cache
+        id: cas-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: .compilation-cache
+          key: cas-mac-${{ steps.xcode.outputs.id }}-${{ hashFiles('Packages/AetherEngine/**', 'project.yml') }}
+          restore-keys: |
+            cas-mac-${{ steps.xcode.outputs.id }}-
       - name: Build (ad-hoc signed)
         run: |
           xcodebuild -project MediaHub.xcodeproj -scheme MediaHubMac -configuration Release \
             -destination 'generic/platform=macOS' -derivedDataPath build \
-            CODE_SIGN_IDENTITY="-" CODE_SIGNING_ALLOWED=YES build
+            CODE_SIGN_IDENTITY="-" CODE_SIGNING_ALLOWED=YES \
+            SWIFT_COMPILATION_MODE=singlefile COMPILER_INDEX_STORE_ENABLE=NO \
+            COMPILATION_CACHE_ENABLE_CACHING=YES COMPILATION_CACHE_ENABLE_DIAGNOSTIC_REMARKS=YES \
+            COMPILATION_CACHE_CAS_PATH="$GITHUB_WORKSPACE/.compilation-cache" \
+            COMPILATION_CACHE_LIMIT_SIZE=2G \
+            -showBuildTimingSummary build
+      # Saved only after a successful build, so a cancelled run can't lock in a half-filled cache.
+      - name: Save compilation cache
+        if: steps.cas-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: .compilation-cache
+          key: ${{ steps.cas-cache.outputs.cache-primary-key }}
       - name: Package
         run: |
           ditto -c -k --keepParent build/Build/Products/Release/Pear.app Pear-macOS.zip

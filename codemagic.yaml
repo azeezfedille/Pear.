@@ -13,6 +13,8 @@ definitions:
       - $CM_BUILD_DIR/p2p-core/uniffi-bindgen/target
       - $CM_BUILD_DIR/p2p-core/Cargo.lock
       - $CM_BUILD_DIR/p2p-core/uniffi-bindgen/Cargo.lock
+      # Xcode's compilation cache, so an unchanged AetherEngine is not compiled again.
+      - $CM_BUILD_DIR/.compilation-cache
   scripts:
     - &install_rust
       name: Install Rust
@@ -55,7 +57,12 @@ workflows:
           set -euo pipefail
           xcodebuild -project MediaHub.xcodeproj -scheme MediaHub -configuration Release \
             -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build \
-            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            SWIFT_COMPILATION_MODE=singlefile COMPILER_INDEX_STORE_ENABLE=NO \
+            COMPILATION_CACHE_ENABLE_CACHING=YES COMPILATION_CACHE_ENABLE_DIAGNOSTIC_REMARKS=YES \
+            COMPILATION_CACHE_CAS_PATH="$CM_BUILD_DIR/.compilation-cache" \
+            COMPILATION_CACHE_LIMIT_SIZE=1G \
+            -showBuildTimingSummary build
       - name: Package IPA
         script: |
           set -euo pipefail
@@ -81,7 +88,12 @@ workflows:
           set -euo pipefail
           xcodebuild -project MediaHub.xcodeproj -scheme MediaHubMac -configuration Release \
             -destination 'generic/platform=macOS' -derivedDataPath build \
-            CODE_SIGN_IDENTITY="-" CODE_SIGNING_ALLOWED=YES build
+            CODE_SIGN_IDENTITY="-" CODE_SIGNING_ALLOWED=YES \
+            SWIFT_COMPILATION_MODE=singlefile COMPILER_INDEX_STORE_ENABLE=NO \
+            COMPILATION_CACHE_ENABLE_CACHING=YES COMPILATION_CACHE_ENABLE_DIAGNOSTIC_REMARKS=YES \
+            COMPILATION_CACHE_CAS_PATH="$CM_BUILD_DIR/.compilation-cache" \
+            COMPILATION_CACHE_LIMIT_SIZE=1G \
+            -showBuildTimingSummary build
       - name: Package
         script: |
           set -euo pipefail

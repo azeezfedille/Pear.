@@ -186,7 +186,6 @@ extension View {
     func keyboardType(_ type: UIKeyboardType) -> some View { self }
     func navigationBarTitleDisplayMode(_ mode: PearNavigationTitleMode) -> some View { self }
     func statusBarHidden(_ hidden: Bool = true) -> some View { self }
-    func persistentSystemOverlays(_ visibility: Visibility) -> some View { self }
     func hoverEffect(_ effect: HoverEffect = .automatic) -> some View { self }
 }
 

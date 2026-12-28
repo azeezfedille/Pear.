@@ -23,6 +23,8 @@ export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-14.0}"
 for t in "$DEVICE" "$SIM" "$MAC_ARM" "$MAC_X86"; do
   rustup target add "$t" >/dev/null
   cargo build --release --lib --target "$t"
+  # Both this and LibDovi are Rust static libs; without this the app link fails on a duplicate symbol.
+  python3 scripts/weaken-eh-personality.py "target/$t/release/$LIB"
 done
 
 # One universal macOS library, so a single xcframework slice serves Apple-silicon and Intel Macs.

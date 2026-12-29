@@ -136,6 +136,10 @@ actor TMDBClient {
         let spokenLanguages: [Language]?; let createdBy: [Named]?
         let firstAirDate: String?; let lastAirDate: String?; let releaseDate: String?
         let budget: Int?; let revenue: Int?
+        /// Films only: the series of films this one is part of.
+        let belongsToCollection: CollectionRef?
+
+        struct CollectionRef: Decodable, Sendable { let id: Int }
 
         struct Named: Decodable, Sendable { let name: String }
         struct Language: Decodable, Sendable { let englishName: String? }
@@ -573,6 +577,60 @@ extension TMDBClient {
     }
 }
 
+// MARK: - Franchises
+
+/// A set of films that belong together (TMDB calls it a collection), in release order.
+struct Franchise: Sendable {
+    struct Film: Identifiable, Sendable {
+        let tmdb: Int
+        /// Position in the whole set, from 1. Kept when the content filter hides a neighbour.
+        let number: Int
+        let item: MetaPreview
+        let date: String           // yyyy-MM-dd, "" when not announced
+        let rating: Double?
+        let votes: Int?
+        var id: Int { tmdb }
+    }
+    let name: String
+    var films: [Film]
+}
+
+extension TMDBClient {
+    private struct CollectionResponse: Decodable {
+        struct Part: Decodable {
+            let id: Int; let title: String?; let overview: String?
+            let posterPath: String?; let backdropPath: String?; let releaseDate: String?
+            let voteAverage: Double?; let voteCount: Int?
+            let genreIds: [Int]?; let originalLanguage: String?
+        }
+        let name: String
+        let parts: [Part]
+    }
+
+    /// nil = the request failed (URLSession's cache keeps repeat visits cheap).
+    func franchise(_ id: Int) async -> Franchise? {
+        guard let c: CollectionResponse = try? await get("/collection/\(id)") else { return nil }
+        // Release order, with films that have no date yet at the end.
+        let sorted = c.parts.sorted {
+            let a = $0.releaseDate ?? "", b = $1.releaseDate ?? ""
+            if a.isEmpty != b.isEmpty { return b.isEmpty }
+            return a == b ? $0.id < $1.id : a < b
+        }
+        let films = sorted.enumerated().map { i, p -> Franchise.Film in
+            let date = p.releaseDate ?? ""
+            let item = MetaPreview(
+                id: "tmdb:\(p.id)", type: "movie", name: p.title ?? "Untitled",
+                poster: p.posterPath.map { Self.img + "w342" + $0 }, background: p.backdropPath.map { Self.img + "w780" + $0 },
+                logo: nil, description: p.overview, releaseInfo: date.isEmpty ? nil : String(date.prefix(4)),
+                rating: (p.voteAverage ?? 0) > 0 ? p.voteAverage : nil,
+                genreIDs: p.genreIds, language: p.originalLanguage)
+            return Franchise.Film(tmdb: p.id, number: i + 1, item: item, date: date,
+                                  rating: p.voteAverage, votes: p.voteCount)
+        }
+        return Franchise(name: c.name, films: films)
+    }
+}
+
 // MARK: - People
 
 struct CastMember: Identifiable, Hashable, Sendable {
@@ -633,6 +691,18 @@ extension TMDBClient {
             add(c, job); crew += 1
         }
         return people
+    }
+
+    /// Everyone credited on one title, as person ids only (see `CastIndex`). Creators, directors and writers are kept
+    /// apart from the actors. nil = the request failed.
+    func peopleIDs(tmdb: Int, type: String) async -> (cast: [Int], crew: [Int])? {
+        let tv = type == "series"
+        guard let t: TitlePeople = try? await get("/\(tv ? "tv" : "movie")/\(tmdb)",
+                                                 ["append_to_response": tv ? "aggregate_credits" : "credits"]) else { return nil }
+        let credits = tv ? t.aggregateCredits : t.credits
+        let wanted: Set<String> = ["Director", "Writer", "Screenplay"]
+        let crew = (credits?.crew ?? []).filter { wanted.contains($0.job ?? $0.jobs?.first?.job ?? "") }
+        return (cast: (credits?.cast ?? []).prefix(400).map(\.id), crew: (t.createdBy ?? []).map(\.id) + crew.map(\.id))
     }
 
     private struct Appearance: Decodable {

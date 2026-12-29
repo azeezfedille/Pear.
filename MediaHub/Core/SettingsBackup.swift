@@ -17,7 +17,7 @@ enum SettingsBackup {
         "skip.enabled", "skip.fallbackSeconds", "sub.lang", "audio.lang", "sub.style", "subs.online", "subs.baseURL", "library.collapsed",
         "profiles.list", "profiles.active", "pinned.sources", "pinned.sources.network", "pinned.perNetwork", "network.names", "network.saved", "network.choices",
         "sources.quality", "player.keybindings", "player.keysEnabled", "artwork.pinned",
-        "ui.navTabs", "live.kind",
+        "ui.navTabs", "live.kind", "recap.afterDays",
     ]
     /// Per-profile settings (each profile's hidden categories and rows): "content.prefs" plus ".<profile id>" variants.
     /// Always included, unlike the data below, because they are settings.

@@ -1,7 +1,68 @@
 import SwiftUI
 
 /// The full list behind the "Cast & Crew" heading.
-struct CastList: Hashable { let title: String; let people: [CastMember] }
+struct CastList: Hashable { let item: MetaPreview; let people: [CastMember] }
+
+/// Works out each person's "also in …" line from the profile's own history.
+private struct SeenNotes: ViewModifier {
+    /// The title whose cast this is: it never counts as somewhere else you've seen them.
+    let item: MetaPreview
+    let people: [CastMember]
+    @Binding var notes: [Int: String]
+    @Environment(WatchHistory.self) private var history
+    @Environment(LocalLibrary.self) private var library
+    @Environment(SimklStore.self) private var simkl
+    @Environment(LibraryPrefs.self) private var prefs
+
+    /// Titles you've watched or started, most recent first.
+    private var seen: [MetaPreview] {
+        var dated: [(MetaPreview, Date)] = history.allEntries
+            .filter { $0.isTitleWatched || $0.isInProgress }
+            .map { ($0.item, $0.updated) }
+        dated += library.entries.filter { $0.status == .watched }.map { ($0.item, $0.added) }
+        var out = dated.sorted { $0.1 > $1.1 }.map { $0.0 }
+        if prefs.usesSimkl(simkl) {
+            out += simkl.library.filter { $0.id == "simkl-completed" || $0.id == "simkl-watching" }.flatMap(\.items)
+        }
+        var ids = Set<String>()
+        return Array(out.filter { ids.insert($0.id).inserted }.prefix(200))
+    }
+
+    func body(content: Content) -> some View {
+        let titles = seen
+        content.task(id: "\(people.count)|\(titles.map(\.id).hashValue)") { await match(titles) }
+    }
+
+    private func match(_ titles: [MetaPreview]) async {
+        guard !people.isEmpty, !titles.isEmpty else { notes = [:]; return }
+        let own = await CastIndex.shared.key(for: item)
+        var matched: [(name: String, credits: CastIndex.Credits)] = []
+        var counted = Set<String>()
+        var start = 0
+        // In small batches, so the first lines appear while a long history is still being read the first time.
+        while start < titles.count {
+            let batch = Array(titles[start..<min(start + 6, titles.count)])
+            start += 6
+            for (title, credits) in await CastIndex.shared.credits(for: batch)
+            where title.id != item.id && credits.title != own && counted.insert(credits.title).inserted {
+                matched.append((title.name, credits))
+            }
+            guard !Task.isCancelled else { return }
+            var next: [Int: String] = [:]
+            for person in people {
+                var lead = "also in"
+                var names = matched.filter { $0.credits.cast.contains(person.id) }.map { $0.name }
+                if names.isEmpty {
+                    lead = "also made"
+                    names = matched.filter { $0.credits.crew.contains(person.id) }.map { $0.name }
+                }
+                guard let first = names.first else { continue }
+                next[person.id] = "\(lead) \(first)" + (names.count > 1 ? " +\(names.count - 1)" : "")
+            }
+            notes = next
+        }
+    }
+}
 
 private struct Portrait: View {
     let url: URL?
@@ -17,12 +78,18 @@ private struct Portrait: View {
 
 private struct CastCircle: View {
     let person: CastMember
+    /// "also in Dark", when you've seen them before.
+    var note: String? = nil
+    @Environment(ThemeStore.self) private var theme
     var body: some View {
         NavigationLink(value: person) {
             VStack(spacing: 4) {
                 Portrait(url: person.photo, size: 104)
                 Text(person.name).font(.archivo(.footnote)).lineLimit(2).padding(.top, 4)
                 Text(person.role).font(.archivo(.caption)).foregroundStyle(.secondary).lineLimit(2)
+                if let note {
+                    Text(note).font(.archivo(.caption2, weight: .semibold)).foregroundStyle(theme.accent).lineLimit(2)
+                }
             }
             .multilineTextAlignment(.center).frame(width: 108).frame(maxHeight: .infinity, alignment: .top)
         }
@@ -33,11 +100,12 @@ private struct CastCircle: View {
 struct CastSection: View {
     let item: MetaPreview
     @State private var people: [CastMember] = []
+    @State private var notes: [Int: String] = [:]
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             if !people.isEmpty {
-                NavigationLink(value: CastList(title: item.name, people: people)) {
+                NavigationLink(value: CastList(item: item, people: people)) {
                     HStack(spacing: 6) {
                         Text("Cast & Crew").font(.archivo(.title3, weight: .bold))
                         Image(systemName: "chevron.right").font(.footnote.bold()).foregroundStyle(.secondary)
@@ -45,27 +113,30 @@ struct CastSection: View {
                 }
                 .buttonStyle(.plain).padding(.horizontal, 20)
                 ScrollView(.horizontal) {
-                    LazyHStack(alignment: .top, spacing: 14) { ForEach(people) { CastCircle(person: $0) } }
+                    LazyHStack(alignment: .top, spacing: 14) { ForEach(people) { CastCircle(person: $0, note: notes[$0.id]) } }
                         .padding(.horizontal, 20).pointerDragScroll()
                 }
-                .frame(height: 185)
+                .frame(height: notes.isEmpty ? 185 : 218)
                 .scrollIndicators(.hidden).reportsRowDrag(id: "detail-cast")
             }
         }
         .task(id: item.id) { people = await TMDBClient.shared.castAndCrew(for: item.id, type: item.type) ?? [] }
+        .modifier(SeenNotes(item: item, people: people, notes: $notes))
     }
 }
 
 struct CastGridView: View {
     let list: CastList
+    @State private var notes: [Int: String] = [:]
     var body: some View {
         ScrollView {
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 108), spacing: 12, alignment: .top)], spacing: 18) {
-                ForEach(list.people) { CastCircle(person: $0) }
+                ForEach(list.people) { CastCircle(person: $0, note: notes[$0.id]) }
             }
             .padding(16)
         }
         .navigationTitle("Cast & Crew")
+        .modifier(SeenNotes(item: list.item, people: list.people, notes: $notes))
     }
 }
 

@@ -95,6 +95,7 @@ struct PlaybackSettingsView: View {
     @AppStorage("skip.fallbackSeconds") private var fallbackSkip = 0     // 0 = manual skip button off
     @AppStorage("sub.lang") private var subLang = "off"
     @AppStorage("audio.lang") private var audioLang = "auto"
+    @AppStorage(Recap.daysKey) private var recapDays = Recap.defaultDays
 
     var body: some View {
         Form {
@@ -136,6 +137,15 @@ struct PlaybackSettingsView: View {
                 }
                 Toggle("Liquid Glass controls", isOn: $glass)
                 Toggle("Autoplay next episode", isOn: $autoplayNext)
+                Picker(selection: $recapDays) {
+                    Text("Off").tag(0)
+                    Text("After 3 days").tag(3)
+                    Text("After 1 week").tag(7)
+                    Text("After 2 weeks").tag(14)
+                    Text("After 1 month").tag(30)
+                } label: {
+                    Label("Previously on… recap", systemImage: "text.book.closed")
+                }
                 Toggle("Picture in Picture", isOn: $pipEnabled)
                 Toggle("Skip intro / recap / credits", isOn: $skipEnabled)
                 if skipEnabled {
@@ -143,7 +153,7 @@ struct PlaybackSettingsView: View {
                             value: $fallbackSkip, in: 0...180, step: 5)
                 }
             } footer: {
-                Text("Skip buttons use community timestamps from TheIntroDB. When a show has none, the manual button jumps ahead by the chosen time. It's off by default; set a time above 0 to turn it on. The favourite audio language is picked automatically when a video starts and the file has a matching track; Automatic keeps the file's own default. Turn Liquid Glass off if playback ever feels heavy on an older device. Turning Picture in Picture off removes its button and stops videos from floating when you leave the app.")
+                Text("Skip buttons use community timestamps from TheIntroDB. When a show has none, the manual button jumps ahead by the chosen time. It's off by default; set a time above 0 to turn it on. The favourite audio language is picked automatically when a video starts and the file has a matching track; Automatic keeps the file's own default. Turn Liquid Glass off if playback ever feels heavy on an older device. Turning Picture in Picture off removes its button and stops videos from floating when you leave the app. The recap appears when you open a show you haven't watched for that long; you can also open it from an episode card's menu.")
             }
         }
         .navigationTitle("Playback")

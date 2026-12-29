@@ -227,7 +227,14 @@ final class WatchHistory {
 
     /// Clears the watched state without dropping the rest of the record.
     func unmarkWatched(_ id: String) {
-        guard let i = index(of: id) else { return }
+        guard let i = index(of: id) else {
+            // An older film may have moved to the archive (the list is capped), where it still counts as watched.
+            guard let a = archive.firstIndex(where: { $0.matches(id) }), archive[a].isTitleWatched else { return }
+            archive[a].wS = 0; archive[a].wE = 0; archive[a].done = false
+            if archive[a].isFinished { archive[a].position = 0 }
+            persistArchive()
+            return
+        }
         entries[i].wS = 0; entries[i].wE = 0; entries[i].done = false
         entries[i].hS = nil; entries[i].hE = nil
         if entries[i].isFinished { entries[i].position = 0 }

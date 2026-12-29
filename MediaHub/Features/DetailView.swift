@@ -79,6 +79,9 @@ struct DetailView: View {
     @State private var seasonsExpanded = false
     @State private var trailers: [TMDBClient.Video] = []
     @State private var openTrailer: TMDBClient.Video?
+    @State private var recap: Recap?
+    /// The recap's Play button was tapped: playback starts once its sheet has closed.
+    @State private var playAfterRecap: (season: Int, episode: Int)?
 
     private var isSeries: Bool { item.type == "series" }
 
@@ -184,6 +187,8 @@ struct DetailView: View {
         .task { trailers = await TMDBClient.shared.videos(for: item.id, type: item.type) }
 
         .task { await configureFromHistory() }
+        .modifier(RecapPresentation(item: item, recap: $recap, offer: { await offerRecap() },
+                                    play: { playAfterRecap = ($0.season, $0.episode) }, dismissed: playFromRecap))
         .task(id: season) { await loadEpisodes() }
         .onDisappear { autoTask?.cancel(); finding = false; showHoldHint = false }
         .task(id: showSources) {
@@ -227,6 +232,7 @@ struct DetailView: View {
                 }
                 header.padding(.horizontal, 20)
                 if isSeries { seasonSection }
+                franchiseSection
                 if !trailers.isEmpty { trailersSection }
                 CastSection(item: item)
                 if !similar.isEmpty {
@@ -250,6 +256,7 @@ struct DetailView: View {
                 PaneScroll(ctx: ctx) {
                     VStack(alignment: .leading, spacing: 28) {
                         if isSeries { seasonSection }
+                        franchiseSection
                         if !trailers.isEmpty { trailersSection }
                         CastSection(item: item)
                         if !similar.isEmpty {
@@ -591,6 +598,76 @@ struct DetailView: View {
         restoreTick += 1
     }
 
+    // MARK: Franchise
+
+    @ViewBuilder private var franchiseSection: some View {
+        if !isSeries, let collection = details?.belongsToCollection {
+            FranchiseSection(item: item, collectionID: collection.id, onPlay: startPlay) {
+                Button("Choose Source", systemImage: "list.bullet") { showSources = true }
+                downloadMenu(season: nil, episode: nil)
+            }
+        }
+    }
+
+    // MARK: Previously on…
+
+    /// Coming back to a show after a while: recap the last episodes watched, once per absence, when there is
+    /// something left to watch.
+    private func offerRecap() async {
+        guard isSeries, Recap.days > 0 else { return }
+        try? await Task.sleep(for: .milliseconds(600))       // let the page finish sliding in
+        _ = await ensureIMDB()                               // links the ids, so history is found under either
+        guard !Task.isCancelled, let entry = historyEntry, Recap.isDue(entry),
+              let watched = entry.watchedThrough else { return }
+        let target: (season: Int, episode: Int)
+        if entry.isInProgress, let se = entry.seasonEpisode {
+            target = se
+        } else if let n = await UpNext.resolve(entry) {
+            target = (n.season, n.episode)
+        } else {
+            return
+        }
+        let last = Recap.boundary(before: target.season, target.episode, watched: watched)
+        let list = await Recap.episodes(for: item, upTo: last)
+        // Someone who is already choosing what to watch isn't interrupted.
+        guard !Task.isCancelled, list.contains(where: { $0.episode.overview?.isEmpty == false }),
+              recap == nil, !userPicked, !showSources, !finding, !showArtwork, playRequest == nil else { return }
+        Recap.markShown(entry)
+        recap = Recap(episodes: list, season: target.season, episode: target.episode, canPlay: true)
+    }
+
+    /// This show's history, whichever of its ids it was saved under.
+    private var historyEntry: WatchHistory.Entry? {
+        history.entry(for: item.id) ?? imdbID.flatMap { history.entry(for: $0) }
+    }
+
+    /// From an episode card's menu: what happened before this episode, as far as you've watched.
+    private func showRecap(before ep: EpisodeItem) {
+        guard let watched = historyEntry?.watchedThrough else { return }
+        let s = season
+        Task {
+            let last = Recap.boundary(before: s, ep.id, watched: watched)
+            let list = await Recap.episodes(for: item, upTo: last)
+            recap = Recap(episodes: list, season: s, episode: ep.id, canPlay: !ep.isUpcoming)
+        }
+    }
+
+    /// Nothing to recap before the very first episode, or before anything has been watched.
+    private func canRecap(before episode: Int) -> Bool {
+        season >= 1 && (season, episode) > (1, 1) && historyEntry?.watchedThrough != nil
+    }
+
+    private func playFromRecap() {
+        guard let t = playAfterRecap else { return }
+        playAfterRecap = nil
+        userPicked = true
+        if season != t.season { episodes = [] }
+        season = t.season
+        episode = t.episode
+        restoreTick += 1
+        startPlay()
+    }
+
     // MARK: Seasons + episodes
 
     private var seasonSection: some View {
@@ -759,6 +836,9 @@ struct DetailView: View {
             Button("Choose Source", systemImage: "list.bullet") {
                 autoTask?.cancel(); finding = false
                 userPicked = true; episode = ep.id; showSources = true
+            }
+            if canRecap(before: ep.id) {
+                Button("Previously on…", systemImage: "text.book.closed") { showRecap(before: ep) }
             }
             // Same actions in the long-press menu and the card's "..." button.
             downloadMenu(season: season, episode: ep.id, ep: ep)

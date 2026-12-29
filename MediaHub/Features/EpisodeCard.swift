@@ -10,6 +10,12 @@ struct EpisodeCard<Actions: View>: View {
     var upNext = false
     /// Download state for this episode (nil = not downloaded): drives the badge.
     var download: DownloadRecord? = nil
+    /// Films in a franchise use this card too: "FILM 2" instead of "EPISODE 2", and release wording instead of airing.
+    var isFilm = false
+    /// The film whose page you are on.
+    var current = false
+    /// When set, a tap opens this title's page instead of calling `onTap`.
+    var link: MetaPreview? = nil
     let onTap: () -> Void
     @ViewBuilder let actions: () -> Actions
     @Environment(ThemeStore.self) private var theme
@@ -26,7 +32,20 @@ struct EpisodeCard<Actions: View>: View {
     private var radius: CGFloat { 22 * scale }
 
     /// Not aired yet: the artwork is greyed out and the card says when it comes out.
-    private var upcoming: Bool { ep.isUpcoming }
+    private var upcoming: Bool { ep.isUpcoming || unannounced }
+    /// A film that is in the set but has no release date yet.
+    private var unannounced: Bool { isFilm && (ep.airDate ?? "").isEmpty }
+
+    private var kicker: String {
+        guard isFilm else { return "EPISODE \(ep.id)" }
+        return current ? "FILM \(ep.id) · THIS ONE" : "FILM \(ep.id)"
+    }
+
+    /// The bottom line: the runtime, and for a film the release year before it.
+    private var facts: String? {
+        guard isFilm, let d = ep.airDate, d.count >= 4 else { return runtime }
+        return [String(d.prefix(4)), runtime].compactMap { $0 }.joined(separator: " · ")
+    }
 
     private var runtime: String? {
         guard let m = ep.runtime, m > 0 else { return nil }
@@ -70,7 +89,13 @@ struct EpisodeCard<Actions: View>: View {
         // Deliberately faint: the card is already busy with artwork and text, so the selection should whisper.
         .selectionRing(selected, radius: radius, width: 1, intensity: 0.35)
         // Whole card opens the sources sheet; the "..." sits on top so it takes its own taps.
-        .overlay { Button(action: onTap) { Color.clear.contentShape(Rectangle()) }.buttonStyle(PressableStyle()) }
+        .overlay {
+            if let link {
+                NavigationLink(value: link) { Color.clear.contentShape(Rectangle()) }.buttonStyle(PressableStyle())
+            } else {
+                Button(action: onTap) { Color.clear.contentShape(Rectangle()) }.buttonStyle(PressableStyle())
+            }
+        }
         .overlay(alignment: .bottomTrailing) {
             Menu { actions() } label: {
                 Image(systemName: "ellipsis").font(.system(size: 16 * scale, weight: .bold)).foregroundStyle(.white.opacity(0.85))
@@ -92,7 +117,7 @@ struct EpisodeCard<Actions: View>: View {
     private var text: some View {
         VStack(alignment: .leading, spacing: 4 * scale) {
             HStack(spacing: 6 * scale) {
-                Text("EPISODE \(ep.id)").font(.archivo(size: 12 * scale, weight: .semibold)).tracking(0.8 * scale)
+                Text(kicker).font(.archivo(size: 12 * scale, weight: .semibold)).tracking(0.8 * scale)
                     .foregroundStyle(.white.opacity(0.65))
                 if ep.isTopRated {
                     Text("·").font(.archivo(size: 12 * scale, weight: .semibold)).foregroundStyle(.white.opacity(0.4))
@@ -108,21 +133,24 @@ struct EpisodeCard<Actions: View>: View {
                     .multilineTextAlignment(.leading)
             }
             Group {
-                if let airs = ep.airsOn {
-                    Label("Airs on \(airs)", systemImage: "calendar")
+                if unannounced {
+                    Label("Date to be announced", systemImage: "calendar")
+                        .font(.archivo(size: 14 * scale, weight: .semibold)).foregroundStyle(.white.opacity(0.9))
+                } else if let airs = ep.airsOn {
+                    Label("\(isFilm ? "Releases" : "Airs on") \(airs)", systemImage: "calendar")
                         .font(.archivo(size: 14 * scale, weight: .semibold)).foregroundStyle(.white.opacity(0.9))
                 } else {
                     // New episodes announce themselves in words until you've watched them, like "Airs on" does.
                     let fresh = watched ? nil : ep.freshness
                     HStack(spacing: 6 * scale) {
                         if let f = fresh {
-                            ShimmerText(text: f.text, symbol: "sparkles", color: Color(red: 1.0, green: 0.55, blue: 0.5),
+                            ShimmerText(text: isFilm && f == .justAired ? "Just released" : f.text, symbol: "sparkles", color: Color(red: 1.0, green: 0.55, blue: 0.5),
                                         size: 14 * scale, weight: .semibold, tracking: 0)
-                            if runtime != nil {
+                            if facts != nil {
                                 Text("·").font(.archivo(size: 17 * scale)).foregroundStyle(.white.opacity(0.4))
                             }
                         }
-                        Text(runtime ?? (fresh == nil ? " " : "")).font(.archivo(size: 14 * scale, weight: .medium))
+                        Text(facts ?? (fresh == nil ? " " : "")).font(.archivo(size: 14 * scale, weight: .medium))
                             .foregroundStyle(.white.opacity(0.85))
                     }
                     .lineLimit(1)

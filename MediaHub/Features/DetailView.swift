@@ -50,6 +50,10 @@ struct DetailView: View {
     @State private var streams: [(Addon, [StreamItem])] = []
     @State private var loadingStreams = false
     @State private var showSources = false
+    /// "" asks every time, "last" reuses the previous episode's source, "pinned" uses the show's pin.
+    @AppStorage("sources.auto") private var autoSource = ""
+    @State private var finding = false
+    @State private var autoTask: Task<Void, Never>?
     /// Identifies this page while its wide source picker is in the shell, so other pages can't close it.
     @State private var pickerOwner = UUID()
     /// Set while the sources sheet is open to choose a download source: tapping a row enqueues it instead of playing.
@@ -176,6 +180,7 @@ struct DetailView: View {
 
         .task { await configureFromHistory() }
         .task(id: season) { await loadEpisodes() }
+        .onDisappear { autoTask?.cancel(); finding = false }
         .task(id: showSources) {
             // Query stream add-ons only when the picker opens.
             guard showSources else { return }
@@ -429,13 +434,16 @@ struct DetailView: View {
     /// Play button with compact round actions next to it: library toggle and watched toggle.
     private var actionBar: some View {
         HStack(spacing: 10) {
-            Button { showSources = true } label: {
-                Label(isSeries ? "Play S\(season):E\(episode)" : "Play", systemImage: "play.fill")
+            Button { startPlay() } label: {
+                Label(finding ? "Finding source…" : isSeries ? "Play S\(season):E\(episode)" : "Play", systemImage: "play.fill")
                     .font(.archivo(.headline)).frame(maxWidth: .infinity)
                     .foregroundStyle(theme.onAccent)
             }
             .buttonStyle(.glassProminent).controlSize(.large)
-            .contextMenu { downloadMenu(season: isSeries ? season : nil, episode: isSeries ? episode : nil) }
+            .contextMenu {
+                if isSeries { Button("Choose Source", systemImage: "list.bullet") { autoTask?.cancel(); finding = false; showSources = true } }
+                downloadMenu(season: isSeries ? season : nil, episode: isSeries ? episode : nil)
+            }
             listButton
             watchedButton
         }
@@ -703,7 +711,11 @@ struct DetailView: View {
                     watched: watched,
                     upNext: !watched && upNext?.season == season && upNext?.episode == ep.id,
                     download: imdbID.flatMap { downloads.record(imdb: $0, season: season, episode: ep.id) },
-                    onTap: { userPicked = true; episode = ep.id; showSources = true }) {
+                    onTap: { userPicked = true; episode = ep.id; startPlay() }) {
+            Button("Choose Source", systemImage: "list.bullet") {
+                autoTask?.cancel(); finding = false
+                userPicked = true; episode = ep.id; showSources = true
+            }
             // Same actions in the long-press menu and the card's "..." button.
             downloadMenu(season: season, episode: ep.id, ep: ep)
             Button("Mark as Watched", systemImage: "checkmark.circle") {
@@ -978,6 +990,7 @@ struct DetailView: View {
 
     private func play(_ addon: Addon, _ s: StreamItem) {
         guard let t = s.playTarget, let imdb = imdbID else { return }
+        if isSeries { pins.remember(Pin(addonID: addon.id, signature: s.signature), for: imdb) }
         let ep = isSeries ? episodes.first(where: { $0.id == episode }) : nil
         pendingPlay = PlayRequest(url: t.url, headers: s.requestHeaders, item: item,
                                   key: isSeries ? "\(season):\(episode)" : "movie", imdb: imdb,
@@ -986,6 +999,48 @@ struct DetailView: View {
                                   thumb: ep?.image ?? item.backdropURL,
                                   sourceAddonID: addon.id, sourceSignature: s.signature, p2p: t.p2p)
         showSources = false
+    }
+
+    /// Plays with the remembered source when that is turned on. If it can't be matched, the picker opens.
+    private func startPlay() {
+        autoTask?.cancel(); finding = false
+        guard isSeries, !autoSource.isEmpty else { showSources = true; return }
+        let s = season, e = episode
+        finding = true
+        autoTask = Task {
+            let match = await rememberedSource(season: s, episode: e)
+            guard !Task.isCancelled else { return }
+            finding = false
+            guard !showSources, season == s, episode == e else { return }
+            if let (addon, stream) = match { play(addon, stream); startPendingPlayback() } else { showSources = true }
+        }
+    }
+
+    private func rememberedSource(season s: Int, episode e: Int) async -> (Addon, StreamItem)? {
+        guard let imdb = await ensureIMDB(),
+              let memory = autoSource == "pinned" ? pins.pin(for: imdb) : pins.last(for: imdb) else { return nil }
+        // A finished download is left to the picker rather than streamed again.
+        if let r = downloads.record(imdb: imdb, season: s, episode: e), case .done = r.state { return nil }
+        let all = store.enabledAddons, only = all.filter { $0.id == memory.addonID }
+        let groups = await AddonClient.shared.streams(for: "\(imdb):\(s):\(e)", type: item.type, addons: only.isEmpty ? all : only)
+        guard let group = groups.first(where: { $0.0.id == memory.addonID }) else { return nil }
+        let quality = qualityFilter
+        let playable = group.1.filter { $0.isPlayable && quality.matches($0) }
+        guard let stream = playable.first(where: { $0.signature == memory.signature }) ?? playable.first else { return nil }
+        return (group.0, stream)
+    }
+
+    private var autoSourceSection: some View {
+        Section {
+            Picker("When you press Play", selection: $autoSource) {
+                Text("Ask").tag(""); Text("Last used").tag("last"); Text("Pinned").tag("pinned")
+            }
+            .pickerStyle(.segmented).listRowBackground(Color.clear)
+        } header: { Text("When you press Play") } footer: {
+            Text(autoSource == "last" ? "Uses the same source as the previous episode. Hold Play to choose another."
+                 : autoSource == "pinned" ? "Uses one source for the whole series: swipe a source to pin it. Hold Play to choose another."
+                 : "You choose a source each time.")
+        }
     }
 
     /// Runs once the sources sheet has fully closed.
@@ -1070,6 +1125,7 @@ struct DetailView: View {
                 // recompute it for each row.
                 let pin = pinned
                 let quality = qualityFilter
+                if isSeries && downloadTarget == nil { autoSourceSection }
                 if let p = pin, sourceFilter == nil || sourceFilter == p.addon.id, quality.matches(p.stream) {
                     Section(pinnedTitle(p.addon)) { row(p.addon, p.stream, isPinned: true) }
                 }
@@ -1135,7 +1191,7 @@ struct DetailView: View {
     private var widePickerKey: String {
         let pin = pinned
         return [
-            item.id, "\(wide)", "\(showSources)", "\(streams.count)",
+            item.id, "\(wide)", autoSource, "\(showSources)", "\(streams.count)",
             "\(streams.reduce(0) { $0 + $1.1.count })", "\(loadingStreams)",
             sourceFilter ?? "", "\(downloadTarget != nil)", "\(season)", "\(episode)",
             "\(episodes.count)", "\(ratings.count)", "\(details != nil)",
@@ -1324,6 +1380,7 @@ struct DetailView: View {
                 .transition(.opacity)
             }
             List {
+                if isSeries && downloadTarget == nil { autoSourceSection }
                 if let p = pin, sourceFilter == nil || sourceFilter == p.addon.id, quality.matches(p.stream) {
                     Section(pinnedTitle(p.addon)) {
                         row(p.addon, p.stream, isPinned: true).listRowBackground(Color.clear)

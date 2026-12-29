@@ -66,6 +66,21 @@ final class PinnedSources {
         }
     }
 
+    // MARK: Last played
+
+    private var lastSources: [String: Pin] {
+        UserDefaults.standard.data(forKey: "sources.last").flatMap { try? JSONDecoder().decode([String: Pin].self, from: $0) } ?? [:]
+    }
+
+    /// The source a show was last played with.
+    func last(for show: String) -> Pin? { lastSources[show] }
+
+    func remember(_ p: Pin, for show: String) {
+        var all = lastSources
+        all[show] = p
+        UserDefaults.standard.set(try? JSONEncoder().encode(all), forKey: "sources.last")
+    }
+
     // MARK: Per-network overview (Settings)
 
     /// Networks that have at least one pin, with how many.

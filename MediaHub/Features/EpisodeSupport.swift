@@ -156,12 +156,16 @@ enum SourceResolver {
 
         // The source you are watching now wins (so "next episode" keeps your quality / provider), then the pin.
         var chosen: (Addon, StreamItem)?
-        if let a = current.sourceAddonID { chosen = match(a, current.sourceSignature) }
+        if UserDefaults.standard.string(forKey: "sources.auto") == "pinned", let pin = pins.pin(for: current.imdb) {
+            chosen = match(pin.addonID, pin.signature)
+        }
+        if chosen == nil, let a = current.sourceAddonID { chosen = match(a, current.sourceSignature) }
         if chosen == nil, let pin = pins.pin(for: current.imdb) { chosen = match(pin.addonID, pin.signature) }
         if chosen == nil {
             for g in ordered { if let s = g.1.first(where: \.isPlayable) { chosen = (g.0, s); break } }
         }
         guard let (addon, stream) = chosen, let target = stream.playTarget else { return nil }
+        pins.remember(Pin(addonID: addon.id, signature: stream.signature), for: current.imdb)
 
         return PlayRequest(url: target.url, headers: stream.requestHeaders, item: current.item,
                            key: "\(season):\(episode.id)", imdb: current.imdb,

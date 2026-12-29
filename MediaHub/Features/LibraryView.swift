@@ -14,7 +14,7 @@ struct LibraryView: View {
     @Environment(ProfileStore.self) private var profiles
     @Environment(ThemeStore.self) private var theme
     @Environment(ShellNav.self) private var shellNav
-    /// Which section the chips show: "all" or a section id.
+    /// Which section the chips show: "all", "calendar" or a section id.
     @State private var filter = "all"
     /// Comma-separated ids of the collapsed sections; remembered between launches.
     @AppStorage("library.collapsed") private var collapsedRaw = ""
@@ -79,6 +79,14 @@ struct LibraryView: View {
         }
     }
 
+    /// What the calendar follows: every saved or watched show, and the movies still on the wishlist.
+    private func tracked(_ secs: [LibSection]) -> (shows: [MetaPreview], movies: [MetaPreview]) {
+        var seen = Set<String>()
+        let shows = secs.flatMap(\.items).filter { $0.type == "series" && seen.insert($0.id).inserted }
+        let movies = (secs.first { $0.id == "plan" }?.items ?? []).filter { $0.type != "series" && seen.insert($0.id).inserted }
+        return (shows, movies)
+    }
+
     private var subtitle: String {
         switch prefs.source(simkl) {
         case .simkl: return "Synced with Simkl"
@@ -91,12 +99,16 @@ struct LibraryView: View {
 
     var body: some View {
         let secs = sections
-        let active = secs.contains { $0.id == filter } ? filter : "all"
+        let active = secs.contains { $0.id == filter } || (filter == "calendar" && !secs.isEmpty) ? filter : "all"
         let shown = active == "all" ? secs : secs.filter { $0.id == active }
         NavigationStack(path: shellNav.binding(for: .library)) {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
-                    if secs.count > 1 { chips(secs, active: active) }
+                    if !secs.isEmpty { chips(secs, active: active) }
+                    if active == "calendar" {
+                        let t = tracked(secs)
+                        LibraryCalendar(shows: t.shows, movies: t.movies)
+                    }
                     ForEach(shown) { sec in
                         let open = active != "all" || !collapsed.contains(sec.id)
                         VStack(alignment: .leading, spacing: 12) {
@@ -130,6 +142,12 @@ struct LibraryView: View {
                 }
             }
             .refreshable {
+                defer {
+                    if active == "calendar" {
+                        let t = tracked(sections)
+                        Task { await ReleaseCalendar.shared.load(shows: t.shows, movies: t.movies, force: true) }
+                    }
+                }
                 if prefs.autoSync && simkl.isConnected && prefs.source(simkl) != .pair {
                     await prefs.sync(simkl: simkl, library: local, history: history, force: true)
                 } else if prefs.usesSimkl(simkl) {
@@ -157,6 +175,7 @@ struct LibraryView: View {
             GlassEffectContainer(spacing: 8) {
                 HStack(spacing: 8) {
                     chip(id: "all", title: "All", symbol: "square.grid.2x2.fill", count: total, active: active)
+                    chip(id: "calendar", title: "Calendar", symbol: "calendar", count: nil, active: active)
                     ForEach(secs) { chip(id: $0.id, title: $0.title, symbol: $0.symbol, count: $0.items.count, active: active) }
                 }
             }
@@ -168,20 +187,20 @@ struct LibraryView: View {
         .sensoryFeedback(.selection, trigger: active)
     }
 
-    private func chip(id: String, title: String, symbol: String, count: Int, active: String) -> some View {
+    private func chip(id: String, title: String, symbol: String, count: Int?, active: String) -> some View {
         let on = id == active
         return Button { withAnimation(.snappy(duration: 0.3)) { filter = id } } label: {
             HStack(spacing: 6) {
                 Image(systemName: symbol).font(.system(size: 13, weight: .bold))
                 Text(title).font(.archivo(.subheadline, weight: .semibold))
-                Text("\(count)").font(.archivo(.subheadline, weight: .medium)).opacity(0.65)
+                if let count { Text("\(count)").font(.archivo(.subheadline, weight: .medium)).opacity(0.65) }
             }
             .foregroundStyle(on ? theme.onAccent : Color.primary)
             .padding(.horizontal, 14).padding(.vertical, 9)
             .glassEffect(on ? .regular.tint(theme.accent).interactive() : .regular.interactive(), in: .capsule)
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("\(title), \(count) titles")
+        .accessibilityLabel(count.map { "\(title), \($0) titles" } ?? title)
         .accessibilityAddTraits(on ? .isSelected : [])
     }
 

@@ -32,6 +32,9 @@ struct ExploreView: View {
     @State private var editing = false
     @State private var peek: MetaPreview?
     @State private var peekSource: String?
+    /// How much of the leading edge the glass sidebar covers (0 on a phone, or with the flat sidebar).
+    @Environment(\.sidebarInset) private var sidebarInset
+    @Environment(\.pageActive) private var pageActive
     @Namespace private var peekZoom
     @State private var pending: MetaPreview?
 
@@ -53,6 +56,10 @@ struct ExploreView: View {
                 } else { content }
             }
             .navigationTitle("Discover")
+            // The system title would sit under the glass sidebar, so the page draws its own there.
+            #if !os(macOS)
+            .toolbar(sidebarInset > 0 ? .hidden : .automatic, for: .navigationBar)
+            #endif
             .environment(\.zoomNamespace, peekZoom)
             .profileToolbar()
             .shellDestinations()
@@ -103,6 +110,10 @@ struct ExploreView: View {
         let ambient = hero.first { $0.item.id == focus }?.item ?? hero.first?.item
         return ScrollView {
             LazyVStack(alignment: .leading, spacing: 20) {
+                if sidebarInset > 0 {
+                    Text("Discover").font(.archivo(.largeTitle, weight: .heavy)).padding(.horizontal, 16)
+                }
+
                 topBar
 
                 sentence
@@ -141,10 +152,13 @@ struct ExploreView: View {
             .padding(.vertical, 8)
             .clipped()
         }
+        // Only the content keeps clear of the sidebar; the backdrop added next runs on beneath the glass.
+        .modifier(SidebarStackFrame(width: sidebarInset, bleeds: false, active: pageActive))
         .background {
             Color.clear.overlay { if let ambient { AmbientPoster(url: ArtworkRotation.shared.url(for: ambient, role: .poster)).scaleEffect(3).blur(radius: 70).opacity(0.35) } }
                 .clipped().ignoresSafeArea().animation(.easeInOut(duration: 0.5), value: ambient?.id)
         }
+        .sidebarBleed()
         .collapsesSidebarOnScroll()
         .refreshable { items = []; page = 0; done = false; await loadMore(); suggestedKey = ""; await suggest() }
     }

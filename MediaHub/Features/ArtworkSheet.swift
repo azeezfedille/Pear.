@@ -6,13 +6,18 @@ struct ArtworkSheet: View {
     let item: MetaPreview
     @Environment(\.dismiss) private var dismiss
     @Environment(ThemeStore.self) private var theme
-    @State private var role = ArtworkRole.poster
+    @State private var role: ArtworkRole
     @State private var photo: PhotosPickerItem?
     @State private var link = ""
     @State private var loaded = false
     @State private var error: String?
 
     private var store: ArtworkRotation { .shared }
+
+    init(item: MetaPreview, role: ArtworkRole = .poster) {
+        self.item = item
+        _role = State(initialValue: role)
+    }
 
     var body: some View {
         NavigationStack {

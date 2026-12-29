@@ -41,6 +41,9 @@ struct DetailView: View {
     @State private var detailFold = FeedCollapse()
     @State private var tint: Color?
     @State private var showArtwork = false
+    /// Set once the "touch and hold" tip has been shown, or the gesture used: it never comes back.
+    @AppStorage("artwork.holdHintSeen") private var holdHintSeen = false
+    @State private var showHoldHint = false
     @State private var imdbID: String?
     @State private var onWatchlist = false
     @State private var ratings: [MDBListClient.Rating] = []
@@ -126,17 +129,19 @@ struct DetailView: View {
         // A ZStack (not a bare if/else) so the loading tasks below belong to one stable view and don't restart
         // when the layout flips between phone and sidebar.
         ZStack {
-            if wide { wideBody } else {
-                phoneBody.toolbar {
-                    ToolbarItem(placement: .primaryAction) {
-                        Button { showArtwork = true } label: { Image(systemName: "photo") }
-                            .tint(.white).accessibilityLabel("Change artwork")
-                    }
-                }
-            }
+            if wide { wideBody } else { phoneBody }
         }
-        .sheet(isPresented: $showArtwork) { ArtworkSheet(item: item) }
+        // Opens on the artwork this layout shows: the backdrop on the phone, the poster beside the sidebar.
+        .sheet(isPresented: $showArtwork) { ArtworkSheet(item: item, role: wide ? .poster : .backdrop) }
         .ignoresSafeArea(edges: .top)
+        .overlay(alignment: .bottom) { if showHoldHint { holdHint } }
+        .task {
+            guard !holdHintSeen else { return }
+            try? await Task.sleep(for: .seconds(0.7))       // let the page settle in first
+            guard !Task.isCancelled, !holdHintSeen else { return }
+            holdHintSeen = true
+            withAnimation(.snappy) { showHoldHint = true }
+        }
         .toolbarTitleDisplayMode(.inline)
         .backShortcuts()
         .sheet(isPresented: Binding(get: { showSources && !wide }, set: { showSources = $0 }),
@@ -180,7 +185,7 @@ struct DetailView: View {
 
         .task { await configureFromHistory() }
         .task(id: season) { await loadEpisodes() }
-        .onDisappear { autoTask?.cancel(); finding = false }
+        .onDisappear { autoTask?.cancel(); finding = false; showHoldHint = false }
         .task(id: showSources) {
             // Query stream add-ons only when the picker opens.
             guard showSources else { return }
@@ -209,6 +214,17 @@ struct DetailView: View {
                 } info: {
                     heroInfo.padding(.horizontal, 20)
                 }
+                // The press target is its own layer over the artwork, clear of the title block. The art itself
+                // slides outside its window while scrolling, so a menu on it could be hit from further down.
+                .overlay(alignment: .top) {
+                    Color.clear
+                        .frame(height: Self.heroHeight - 150)
+                        .accessibilityElement()
+                        .accessibilityLabel("Artwork")
+                        .artworkMenu(change: changeArtwork, opened: dismissHoldHint) {
+                            RotatingArtwork(item: item, kind: .detail, size: 800).frame(width: 340, height: 191)
+                        }
+                }
                 header.padding(.horizontal, 20)
                 if isSeries { seasonSection }
                 if !trailers.isEmpty { trailersSection }
@@ -229,15 +245,7 @@ struct DetailView: View {
         GeometryReader { geo in
             let topInset: CGFloat = max(geo.safeAreaInsets.top, 24)
             CollapsingSplit(heroMaxWidth: 440, collapseDistance: 300, heroButtonLeadingExtra: 64) {
-                widePoster.overlay(alignment: .topTrailing) {
-                    Button { showArtwork = true } label: {
-                        Image(systemName: "photo").font(.system(size: 16, weight: .bold)).foregroundStyle(.white)
-                            .frame(width: 38, height: 38).contentShape(Circle())
-                            .pearGlass(in: .circle, interactive: true)
-                    }
-                    .buttonStyle(.plain).accessibilityLabel("Change artwork")
-                    .padding(.top, topInset + 16).padding(.trailing, 16)
-                }
+                widePoster
             } pane: { ctx in
                 PaneScroll(ctx: ctx) {
                     VStack(alignment: .leading, spacing: 28) {
@@ -331,6 +339,9 @@ struct DetailView: View {
                 .clipped()
                 .mask { posterRightFade }
                 .mask { posterBottomFade }
+                .artworkMenu(change: changeArtwork, opened: dismissHoldHint) {
+                    RotatingArtwork(item: item, kind: .poster, size: 1000).frame(width: 260, height: 390)
+                }
                 VStack(alignment: .leading, spacing: 12) {
                     TitleArt(item: item, maxWidth: 300, maxHeight: compact ? 58 : 100, font: .archivo(.largeTitle, weight: .bold))
                     if !metaLine.isEmpty || networkText != nil { metaRow }
@@ -379,6 +390,39 @@ struct DetailView: View {
         guard let url = posterURL,
               let c = await ImagePipeline.shared.averageColor(for: url), !Task.isCancelled else { return }
         tint = Color(uiColor: c)
+    }
+
+    // MARK: Artwork
+
+    private func changeArtwork() {
+        dismissHoldHint()
+        showArtwork = true
+    }
+
+    private func dismissHoldHint() {
+        holdHintSeen = true
+        withAnimation(.snappy) { showHoldHint = false }
+    }
+
+    private var holdHint: some View {
+        #if os(macOS)
+        let text = "Right-click the artwork to change it"
+        #else
+        let text = "Touch and hold the artwork to change it"
+        #endif
+        return HStack(spacing: 10) {
+            Image(systemName: "hand.tap.fill").foregroundStyle(theme.accent)
+            Text(text).font(.archivo(.footnote, weight: .semibold))
+            Button(action: dismissHoldHint) {
+                Image(systemName: "xmark").font(.footnote.bold()).foregroundStyle(.secondary)
+                    .frame(width: 34, height: 34).contentShape(Circle())
+            }
+            .buttonStyle(.plain).accessibilityLabel("Dismiss")
+        }
+        .padding(.leading, 16).padding(.trailing, 6).padding(.vertical, 6)
+        .pearGlass(in: Capsule())
+        .padding(.horizontal, 20).padding(.bottom, 16)
+        .transition(.move(edge: .bottom).combined(with: .opacity))
     }
 
     // MARK: Header
@@ -1483,3 +1527,17 @@ private struct InteractivePopEnabler: View {
     var body: some View { Color.clear.frame(width: 0, height: 0) }
 }
 #endif
+
+private extension View {
+    /// Long press (right-click on the Mac) on a title's artwork. `opened` runs when the menu's preview appears, so
+    /// trying the gesture counts even if nothing is picked.
+    func artworkMenu<Art: View>(change: @escaping () -> Void, opened: @escaping () -> Void,
+                                @ViewBuilder preview: () -> Art) -> some View {
+        let art = preview()
+        return contentShape(Rectangle()).contextMenu {
+            Button(action: change) { Label("Change Artwork", systemImage: "photo") }
+        } preview: {
+            art.onAppear(perform: opened)
+        }
+    }
+}

@@ -25,6 +25,32 @@ struct DiscoverPoster: View {
     }
 }
 
+/// The blurred poster behind Discover. Unlike `DiscoverPoster`, a new picture dissolves in over the old one: the old
+/// one stays up while the next loads, so swiping never cuts or flashes.
+struct AmbientPoster: View {
+    let url: URL?
+    @State private var art: (url: URL, image: UIImage)?
+    var body: some View {
+        Color.secondary.opacity(0.15)
+            .aspectRatio(2 / 3, contentMode: .fit)
+            .overlay {
+                ZStack {
+                    if let art {
+                        Image(uiImage: art.image).resizable().scaledToFill()
+                            .id(art.url)
+                            .transition(.opacity)
+                    }
+                }
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .task(id: url) {
+                guard let url, let image = await ImagePipeline.shared.image(for: url, maxPixel: 400),
+                      !Task.isCancelled else { return }
+                withAnimation(.easeInOut(duration: 0.6)) { art = (url, image) }
+            }
+    }
+}
+
 struct DiscoverFilterSheet: View {
     @Binding var filter: DiscoverFilter
     let genres: [TMDBClient.Genre]
@@ -157,7 +183,7 @@ struct DiscoverFilterSheet: View {
     }
 }
 
-/// A title at a glance: synopsis, critics against audience, written reviews.
+/// A title at a glance: synopsis, critics against audience, cast, written reviews.
 struct DiscoverPeek: View {
     let item: MetaPreview
     let onOpen: () -> Void
@@ -167,6 +193,8 @@ struct DiscoverPeek: View {
     @State private var details: TMDBClient.Details?
     @State private var scores: [MDBListClient.Rating] = []
     @State private var reviews: [TMDBClient.Review] = []
+    @State private var critics: [ReviewQuote] = []
+    @State private var imdbViewers: [ReviewQuote] = []
     @State private var trailer: URL?
     @State private var expanded: Set<String> = []
 
@@ -177,6 +205,38 @@ struct DiscoverPeek: View {
     }
 
     var body: some View {
+        // Its own stack, so a cast member opens inside this sheet and Back returns to the preview.
+        NavigationStack {
+            page
+                #if !os(macOS)
+                .toolbar(.hidden, for: .navigationBar)
+                #endif
+                .shellDestinations()
+        }
+        // Pages pushed inside a sheet use the single-column layout, whatever the app behind it is using.
+        .environment(\.wideLayout, false)
+        .environment(\.sidebarInset, 0)
+        .presentationDetents([.large])
+        .presentationDragIndicator(.visible)
+        #if os(macOS)
+        .frame(minWidth: 520, minHeight: 640)
+        #endif
+        .task {
+            async let d = TMDBClient.shared.cachedDetails(for: item.id, type: item.type)
+            async let r = TMDBClient.shared.reviews(for: item.id, type: item.type)
+            async let v = TMDBClient.shared.videos(for: item.id, type: item.type)
+            details = await d; reviews = await r; trailer = await v.first?.watchURL
+            if let tid = await TMDBClient.shared.tmdbIdentifier(for: item.id, type: item.type),
+               let imdb = await TMDBClient.shared.imdbID(tmdb: tid, type: item.type) {
+                async let s = MDBListClient.shared.ratings(imdb: imdb, type: item.type)
+                async let c = IMDbReviewsClient.shared.critics(imdb: imdb)
+                async let u = IMDbReviewsClient.shared.viewers(imdb: imdb)
+                scores = await s; critics = await c; imdbViewers = await u
+            }
+        }
+    }
+
+    private var page: some View {
         ScrollView {
             VStack(spacing: 18) {
                 DiscoverArt(url: ArtworkRotation.shared.url(for: item, role: .backdrop))
@@ -194,7 +254,10 @@ struct DiscoverPeek: View {
                 }
                 .multilineTextAlignment(.center).padding(.horizontal, 20)
 
-                reviewStrip
+                CastSection(item: item)
+
+                reviewStrip("Critic reviews", critics)
+                reviewStrip("Viewer reviews", viewers)
             }
             .padding(.bottom, 24)
         }
@@ -202,25 +265,18 @@ struct DiscoverPeek: View {
             Color.clear.overlay { DiscoverPoster(url: ArtworkRotation.shared.url(for: item, role: .poster)).scaleEffect(3).blur(radius: 70).opacity(0.35) }
                 .clipped().ignoresSafeArea()
         }
-        .presentationDetents([.large])
-        .presentationDragIndicator(.visible)
-        .task {
-            async let d = TMDBClient.shared.cachedDetails(for: item.id, type: item.type)
-            async let r = TMDBClient.shared.reviews(for: item.id, type: item.type)
-            async let v = TMDBClient.shared.videos(for: item.id, type: item.type)
-            details = await d; reviews = await r; trailer = await v.first?.watchURL
-            if let tid = await TMDBClient.shared.tmdbIdentifier(for: item.id, type: item.type),
-               let imdb = await TMDBClient.shared.imdbID(tmdb: tid, type: item.type) {
-                scores = await MDBListClient.shared.ratings(imdb: imdb, type: item.type)
-            }
-        }
     }
 
-    private var quotes: [(review: TMDBClient.Review, text: String)] {
-        reviews.compactMap { review in
+    /// TMDB's written reviews first, then IMDb's featured ones: many titles (shows especially) have few on TMDB.
+    private var viewers: [ReviewQuote] {
+        let tmdb = reviews.compactMap { review -> ReviewQuote? in
             let text = review.content.replacingOccurrences(of: "https?://\\S+", with: "", options: .regularExpression)
-            return text.count > 80 ? (review: review, text: text) : nil
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            guard text.count > 80 else { return nil }
+            return ReviewQuote(id: review.id, author: review.author,
+                               score: review.authorDetails?.rating.map { "★ \(Int($0))/10" }, text: text)
         }
+        return Array((tmdb + imdbViewers).prefix(8))
     }
 
     private var actions: some View {
@@ -273,34 +329,46 @@ struct DiscoverPeek: View {
             if let t = details?.tagline, !t.isEmpty { Text(t).font(.archivo(.headline)).italic() }
             Text(details?.overview ?? item.description ?? "").font(.archivo(.subheadline)).foregroundStyle(.secondary)
                 .lineLimit(expanded.contains("overview") ? nil : 3)
-            if let cast = details?.credits?.cast, !cast.isEmpty {
-                Text("With " + cast.prefix(3).map(\.name).joined(separator: ", ")).font(.archivo(.caption, weight: .semibold))
-            }
         }
         .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
         .onTapGesture { if expanded.remove("overview") == nil { expanded.insert("overview") } }
     }
 
-    @ViewBuilder private var reviewStrip: some View {
+    @ViewBuilder private func reviewStrip(_ title: String, _ quotes: [ReviewQuote]) -> some View {
         if !quotes.isEmpty {
-            ScrollView(.horizontal) {
-                HStack(alignment: .top, spacing: 12) {
-                    ForEach(quotes, id: \.review.id) { q in
-                        VStack(alignment: .leading, spacing: 10) {
-                            Text(q.text.trimmingCharacters(in: .whitespacesAndNewlines))
-                                .font(.archivo(.subheadline)).lineLimit(expanded.contains(q.review.id) ? nil : 5)
-                            Text(q.review.author + (q.review.authorDetails?.rating.map { " · ★ \(Int($0))/10" } ?? ""))
-                                .font(.archivo(.caption, weight: .bold)).foregroundStyle(theme.accent)
+            VStack(alignment: .leading, spacing: 12) {
+                Text(title).font(.archivo(.title3, weight: .bold)).padding(.horizontal, 20)
+                ScrollView(.horizontal) {
+                    HStack(alignment: .top, spacing: 12) {
+                        ForEach(quotes) { q in
+                            VStack(alignment: .leading, spacing: 10) {
+                                Text(q.text)
+                                    .font(.archivo(.subheadline)).lineLimit(expanded.contains(q.id) ? nil : 5)
+                                HStack(spacing: 8) {
+                                    Text([q.author, q.score].compactMap { $0 }.joined(separator: " · "))
+                                        .font(.archivo(.caption, weight: .bold)).foregroundStyle(theme.accent)
+                                    Spacer(minLength: 0)
+                                    if let url = q.url {
+                                        Button { openURL(url) } label: {
+                                            Image(systemName: "arrow.up.right").font(.caption.weight(.bold))
+                                                .frame(width: 28, height: 28).contentShape(Rectangle())
+                                        }
+                                        .buttonStyle(.plain).foregroundStyle(theme.accent)
+                                        .accessibilityLabel("Read the full review")
+                                    }
+                                }
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(16).containerRelativeFrame(.horizontal) { w, _ in min(w * 0.82, 380) }
+                            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+                            .onTapGesture { if expanded.remove(q.id) == nil { expanded.insert(q.id) } }
                         }
-                        .padding(16).containerRelativeFrame(.horizontal) { w, _ in min(w * 0.82, 380) }
-                        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
-                        .onTapGesture { if expanded.remove(q.review.id) == nil { expanded.insert(q.review.id) } }
                     }
+                    .scrollTargetLayout().pointerDragScroll()
                 }
-                .scrollTargetLayout().pointerDragScroll()
+                .contentMargins(.horizontal, 20, for: .scrollContent)
+                .scrollTargetBehavior(.viewAligned).scrollIndicators(.hidden)
             }
-            .contentMargins(.horizontal, 20, for: .scrollContent)
-            .scrollTargetBehavior(.viewAligned).scrollIndicators(.hidden)
         }
     }
 

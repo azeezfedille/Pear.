@@ -357,6 +357,7 @@ struct RootView: View {
         .task {
             downloads.configure(store: addonStore, pins: pinnedSources)
             UpdateChecker.shared.start()   // looks for a newer release a few seconds after launch, then every six hours
+            Task { try? await Task.sleep(for: .seconds(10)); AssetCache.purgeIfDue() }
         }
         // No connection at launch: start on the Downloads page (no slide-in animation, so it is simply the first screen).
         .task {
@@ -371,7 +372,7 @@ struct RootView: View {
                          onClose: { router.guestPlayerOpen = false }, partyGuest: true)
         }
         .sheet(item: $router.openTitle) { item in
-            NavigationStack { DetailView(item: item) }
+            NavigationStack { DetailView(item: item).shellDestinations() }
         }
         .onChange(of: connectivity.isOnline) { _, on in if on == true { downloads.networkReturned() } }
         .onChange(of: phase) { _, p in scenePhaseChanged(p) }
@@ -384,6 +385,7 @@ struct RootView: View {
             PartySession.shared.reconnectNow()
             PairSync.shared.foreground()
             ArtworkRotation.shared.refresh()          // the only place the day's artwork can change
+            AssetCache.purgeIfDue()
             UpdateChecker.shared.foreground()         // checks again if six hours passed while the app was away
             MediaServerStore.shared.warm()
             Task { await refreshLibrary() }

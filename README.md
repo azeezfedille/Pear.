@@ -319,7 +319,7 @@ Run it on an iOS 26 simulator or device. For an unsigned IPA, run the manual **B
 |---|---|
 | Display name | Pear. |
 | Bundle ID | `com.mediahub.pear` |
-| Version | 0.1.4 (build 1) |
+| Version | 0.1.5 (build 1) |
 | Deployment target | iOS 26.0 |
 | Devices | iPhone and iPad |
 

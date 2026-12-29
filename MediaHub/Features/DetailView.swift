@@ -40,6 +40,7 @@ struct DetailView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var detailFold = FeedCollapse()
     @State private var tint: Color?
+    @State private var showArtwork = false
     @State private var imdbID: String?
     @State private var onWatchlist = false
     @State private var ratings: [MDBListClient.Rating] = []
@@ -198,6 +199,7 @@ struct DetailView: View {
                 header.padding(.horizontal, 20)
                 if isSeries { seasonSection }
                 if !trailers.isEmpty { trailersSection }
+                CastSection(item: item)
                 if !similar.isEmpty {
                     CatalogRowView(row: CatalogRow(id: "similar-\(item.id)", title: "More like this", items: similar))
                         .padding(.top, 8)
@@ -220,6 +222,7 @@ struct DetailView: View {
                     VStack(alignment: .leading, spacing: 28) {
                         if isSeries { seasonSection }
                         if !trailers.isEmpty { trailersSection }
+                        CastSection(item: item)
                         if !similar.isEmpty {
                             CatalogRowView(row: CatalogRow(id: "similar-\(item.id)", title: "More like this", items: similar))
                         }
@@ -419,6 +422,11 @@ struct DetailView: View {
             .contextMenu { downloadMenu(season: isSeries ? season : nil, episode: isSeries ? episode : nil) }
             listButton
             watchedButton
+            Button { showArtwork = true } label: {
+                Image(systemName: "photo").font(.system(size: 17, weight: .semibold)).frame(width: 34, height: 34)
+            }
+            .accessibilityLabel("Change artwork")
+            .sheet(isPresented: $showArtwork) { ArtworkSheet(item: item) }
         }
     }
 

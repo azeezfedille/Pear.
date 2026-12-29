@@ -48,7 +48,7 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.mediahub.pear
-        MARKETING_VERSION: "0.1.4"
+        MARKETING_VERSION: "0.1.5"
         CURRENT_PROJECT_VERSION: "1"
         GENERATE_INFOPLIST_FILE: YES
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
@@ -87,7 +87,7 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.mediahub.pear
         PRODUCT_NAME: Pear
-        MARKETING_VERSION: "0.1.4"
+        MARKETING_VERSION: "0.1.5"
         CURRENT_PROJECT_VERSION: "1"
         GENERATE_INFOPLIST_FILE: YES
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon

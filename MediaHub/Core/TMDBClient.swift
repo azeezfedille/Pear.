@@ -476,6 +476,12 @@ struct DiscoverFilter: Codable, Equatable {
     var decade = 0, minRating = 0, maxMinutes = 0      // 0 = any
     var language = ""
     var sort = DiscoverSort.popular.rawValue
+    // Optional so filters saved by older builds still decode.
+    var excluded: Set<Int>?
+    var vibes: Set<String>?
+    var gems: Bool?
+    var providers: Set<Int>?
+    var region: String?      // where `providers` applies
 }
 
 extension TMDBClient {
@@ -491,6 +497,19 @@ extension TMDBClient {
         guard let tid = await tmdbIdentifier(for: id, type: type),
               let r: Reviews = try? await get("/\(k)/\(tid)/reviews") else { return [] }
         return Array(r.results.prefix(6))
+    }
+
+    struct Provider: Decodable, Identifiable, Sendable {
+        let providerId: Int; let providerName: String; let logoPath: String?; let displayPriority: Int?
+        var id: Int { providerId }
+        var logo: URL? { logoPath.flatMap { URL(string: "https://image.tmdb.org/t/p/w92" + $0) } }
+    }
+    private struct Providers: Decodable { let results: [Provider] }
+
+    /// Streaming services TMDB lists for a country, most prominent first. nil = the request failed.
+    func providers(_ kind: String, region: String) async -> [Provider]? {
+        guard let p: Providers = try? await get("/watch/providers/\(kind)", ["watch_region": region]) else { return nil }
+        return p.results.sorted { ($0.displayPriority ?? .max) < ($1.displayPriority ?? .max) }
     }
 
     func browse(_ f: DiscoverFilter, page: Int, rules: ContentRules) async throws -> [MetaPreview] {
@@ -514,7 +533,125 @@ extension TMDBClient {
         if f.minRating > 0 { q["vote_average.gte"] = String(f.minRating); if q["vote_count.gte"] == nil { q["vote_count.gte"] = "100" } }
         if f.maxMinutes > 0 { q["with_runtime.lte"] = String(f.maxMinutes); q["with_runtime.gte"] = "1" }
         if !f.language.isEmpty { q["with_original_language"] = f.language }
+        if let x = f.excluded, !x.isEmpty {
+            q["without_genres"] = ([q["without_genres"]].compactMap { $0 } + x.sorted().map(String.init)).joined(separator: ",")
+        }
+        if let vibes = f.vibes, !vibes.isEmpty {
+            var ids: [String] = []
+            for v in vibes.sorted() { if let id = await keywordID(v) { ids.append(String(id)) } }
+            if !ids.isEmpty { q["with_keywords"] = ids.joined(separator: "|") }
+        }
+        if let ids = f.providers, !ids.isEmpty, let region = f.region {
+            q["with_watch_providers"] = ids.sorted().map(String.init).joined(separator: "|")
+            q["watch_region"] = region
+            q["with_watch_monetization_types"] = "flatrate|free|ads"     // not rent or buy
+        }
+        if f.gems == true {      // well liked, not widely seen
+            q["vote_count.gte"] = "80"; q["vote_count.lte"] = "1500"
+            q["vote_average.gte"] = String(max(7, f.minRating))
+        }
         let p: Page = try await get("/discover/\(f.kind)", q)
         return p.results.map { preview($0, kind: f.kind) }
+    }
+}
+
+// MARK: - People
+
+struct CastMember: Identifiable, Hashable, Sendable {
+    let id: Int
+    let name: String
+    var role: String
+    let photo: URL?
+}
+
+struct PersonProfile: Sendable {
+    struct Work: Identifiable, Sendable {
+        let item: MetaPreview
+        var role: String
+        let date: String
+        var id: String { item.id }
+    }
+    let name: String
+    let department, biography, birthday, deathday, birthplace: String?
+    let photo: URL?
+    let works: [Work]
+}
+
+extension TMDBClient {
+    private struct Credit: Decodable {
+        struct Part: Decodable { let character: String?; let job: String? }
+        let id: Int; let name: String?; let profilePath: String?
+        let character: String?; let job: String?
+        let roles: [Part]?; let jobs: [Part]?      // shows list every part across seasons
+    }
+    private struct Credits: Decodable { let cast: [Credit]?; let crew: [Credit]? }
+    private struct TitlePeople: Decodable { let credits: Credits?; let aggregateCredits: Credits?; let createdBy: [Credit]? }
+
+    private func face(_ path: String?, _ size: String) -> URL? {
+        path.flatMap { URL(string: "https://image.tmdb.org/t/p/" + size + $0) }
+    }
+
+    /// Billed cast first, then creators, directors and writers. nil = the request failed.
+    func castAndCrew(for id: String, type: String) async -> [CastMember]? {
+        let tv = type == "series"
+        guard let tid = await tmdbIdentifier(for: id, type: type),
+              let t: TitlePeople = try? await get("/\(tv ? "tv" : "movie")/\(tid)",
+                                                 ["append_to_response": tv ? "aggregate_credits" : "credits"]) else { return nil }
+        let credits = tv ? t.aggregateCredits : t.credits
+        var people: [CastMember] = []
+        func add(_ c: Credit, _ role: String) {
+            if let i = people.firstIndex(where: { $0.id == c.id }) {
+                if !role.isEmpty, !people[i].role.contains(role) { people[i].role += ", " + role }
+            } else if let name = c.name {
+                people.append(CastMember(id: c.id, name: name, role: role, photo: face(c.profilePath, "w185")))
+            }
+        }
+        for c in (credits?.cast ?? []).prefix(30) { add(c, c.character ?? c.roles?.first?.character ?? "") }
+        for c in t.createdBy ?? [] { add(c, "Creator") }
+        let wanted: Set<String> = ["Director", "Writer", "Screenplay"]
+        var crew = 0
+        for c in credits?.crew ?? [] where crew < 8 {
+            guard let job = c.job ?? c.jobs?.first?.job, wanted.contains(job) else { continue }
+            add(c, job); crew += 1
+        }
+        return people
+    }
+
+    private struct Appearance: Decodable {
+        let item: Item
+        let part: String?
+        let adult: Bool
+        private enum Keys: String, CodingKey { case character, job, adult }
+        init(from decoder: Decoder) throws {
+            item = try Item(from: decoder)
+            let c = try decoder.container(keyedBy: Keys.self)
+            let character = try c.decodeIfPresent(String.self, forKey: .character)
+            part = try character ?? c.decodeIfPresent(String.self, forKey: .job)
+            adult = try c.decodeIfPresent(Bool.self, forKey: .adult) ?? false
+        }
+    }
+    private struct Appearances: Decodable { let cast: [Appearance]?; let crew: [Appearance]? }
+    private struct PersonResponse: Decodable {
+        let name: String; let knownForDepartment: String?; let biography: String?
+        let birthday: String?; let deathday: String?; let placeOfBirth: String?; let profilePath: String?
+        let combinedCredits: Appearances?
+    }
+
+    /// A person and everything they are credited on, newest first, one entry per title.
+    func person(_ id: Int) async -> PersonProfile? {
+        guard let p: PersonResponse = try? await get("/person/\(id)", ["append_to_response": "combined_credits"]) else { return nil }
+        var works: [String: PersonProfile.Work] = [:]
+        for a in (p.combinedCredits?.cast ?? []) + (p.combinedCredits?.crew ?? []) where !a.adult {
+            let item = preview(a.item, kind: a.item.mediaType ?? "movie")
+            let part = a.part ?? ""
+            if let old = works[item.id] {
+                if !part.isEmpty, !old.role.contains(part) { works[item.id]?.role += old.role.isEmpty ? part : ", " + part }
+            } else {
+                works[item.id] = .init(item: item, role: part, date: a.item.releaseDate ?? a.item.firstAirDate ?? "")
+            }
+        }
+        return PersonProfile(name: p.name, department: p.knownForDepartment, biography: p.biography,
+                             birthday: p.birthday, deathday: p.deathday, birthplace: p.placeOfBirth,
+                             photo: face(p.profilePath, "h632"), works: works.values.sorted { $0.date > $1.date })
     }
 }

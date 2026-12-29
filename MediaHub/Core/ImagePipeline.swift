@@ -1,5 +1,6 @@
 import SwiftUI
 import ImageIO
+import CryptoKit
 
 /// Decoded images, shared by every view. NSCache is thread-safe, so views can ask it synchronously: a poster that was
 /// already on screen comes back instantly, with no placeholder, no fade and no hop onto the pipeline actor.
@@ -20,8 +21,51 @@ enum ImageMemory {
     }
 }
 
+/// Every downloaded image, one file per URL, in a folder nothing else clears. A saved file is used without asking the
+/// server again; the weekly purge is what picks up artwork that changed behind the same link.
+enum AssetCache {
+    private static let folder = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+        .appendingPathComponent("pear-assets", isDirectory: true)
+    private static let lifetime: TimeInterval = 7 * 24 * 60 * 60
+    private static let limit = 500 << 20      // a heavy week shouldn't wait for the purge
+
+    private static func file(_ url: URL) -> URL {
+        let digest = SHA256.hash(data: Data(url.absoluteString.utf8))
+        return folder.appendingPathComponent(digest.map { String(format: "%02x", $0) }.joined())
+    }
+
+    static func has(_ url: URL) -> Bool { FileManager.default.fileExists(atPath: file(url).path) }
+    static func read(_ url: URL) -> Data? { try? Data(contentsOf: file(url)) }
+
+    static func write(_ data: Data, for url: URL) {
+        // Only real images: a Wi-Fi login page saved here would stick for a week.
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil), CGImageSourceGetCount(source) > 0 else { return }
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try? data.write(to: file(url), options: .atomic)
+    }
+
+    private static func size() -> Int {
+        let files = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.fileSizeKey])) ?? []
+        return files.reduce(0) { $0 + ((try? $1.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0) }
+    }
+
+    /// Empties the folder once a week, or sooner if it passes the limit. Never offline, when it is the only copy.
+    @MainActor static func purgeIfDue() {
+        guard Connectivity.shared.isOnline == true else { return }
+        let key = "assets.lastPurge", now = Date().timeIntervalSince1970
+        let last = UserDefaults.standard.double(forKey: key)
+        let due = last > 0 && now - last >= lifetime
+        if last == 0 { URLCache.shared.removeAllCachedResponses() }   // reclaims what the old image cache held
+        if last == 0 || due { UserDefaults.standard.set(now, forKey: key) }
+        Task.detached(priority: .utility) {
+            guard due || size() > limit else { return }
+            try? FileManager.default.removeItem(at: folder)
+        }
+    }
+}
+
 /// Downsamples to display size via ImageIO (no full-size bitmaps in memory), caches in
-/// ImageMemory + URLCache, and cancels with the view's task when scrolled offscreen.
+/// ImageMemory + AssetCache, and cancels with the view's task when scrolled offscreen.
 ///
 /// - One download per URL, however many views (and sizes) want it: the hero artwork, its tint colour and an
 ///   episode still all share a single request. The download is cancelled once the last interested view goes away.
@@ -35,19 +79,10 @@ actor ImagePipeline {
     /// it is served from the disk cache or not at all, so the radio stays off.
     enum Tier: Sendable { case standard, upgrade }
 
-    /// Disk (oldest entries evicted first once 300 MB is reached) plus a small memory tier for raw bytes. A static so
-    /// cache probes (`isCached`) don't have to go through the actor.
-    static let urlCache = URLCache(memoryCapacity: 30 << 20, diskCapacity: 300 << 20)
-
-    /// Hosts whose image paths are content-addressed (a changed image gets a new path), so a cached copy never needs
-    /// revalidating. Everything else follows normal HTTP caching: URLSession sends the stored ETag / Last-Modified
-    /// as If-None-Match / If-Modified-Since once an entry is stale, and a 304 reuses the cached bytes with no body.
-    private static let immutableHosts: Set<String> = ["image.tmdb.org"]
-
+    /// No URLCache: `AssetCache` is the only disk copy.
     private let session: URLSession = {
         let cfg = URLSessionConfiguration.default
-        cfg.urlCache = ImagePipeline.urlCache
-        cfg.requestCachePolicy = .useProtocolCachePolicy
+        cfg.urlCache = nil
         return URLSession(configuration: cfg)
     }()
     private let gate = DecodeGate()
@@ -62,9 +97,9 @@ actor ImagePipeline {
         init(_ task: Task<Data?, Never>) { self.task = task }
     }
 
-    /// True when the bytes for `url` are already on disk / in the URL cache.
+    /// True when the bytes for `url` are already on disk.
     nonisolated static func isCached(_ url: URL) -> Bool {
-        urlCache.cachedResponse(for: URLRequest(url: url)) != nil
+        AssetCache.has(url)
     }
 
     func image(for url: URL, maxPixel: CGFloat, tier: Tier = .standard) async -> UIImage? {
@@ -89,16 +124,14 @@ actor ImagePipeline {
 
     private static func request(_ url: URL, tier: Tier) -> URLRequest {
         var r = URLRequest(url: url)
-        let policy: URLRequest.CachePolicy = immutableHosts.contains(url.host ?? "") ? .returnCacheDataElseLoad : .useProtocolCachePolicy
         switch tier {
         case .standard:
-            r.cachePolicy = policy
+            break
         case .upgrade where NetworkConditions.upgradesAllowed:
-            r.cachePolicy = policy
             r.allowsExpensiveNetworkAccess = false          // also covers the network changing mid-download
             r.allowsConstrainedNetworkAccess = false
         case .upgrade:
-            r.cachePolicy = .returnCacheDataDontLoad        // cached copy or nothing
+            r.cachePolicy = .returnCacheDataDontLoad        // never reaches the network
         }
         return r
     }
@@ -111,8 +144,10 @@ actor ImagePipeline {
             let session = session
             let request = Self.request(url, tier: tier)
             let task = Task.detached(priority: tier == .upgrade ? .utility : .userInitiated) { () -> Data? in
+                if !url.isFileURL, let saved = AssetCache.read(url) { return saved }
                 guard let (data, response) = try? await session.data(for: request) else { return nil }
                 if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) { return nil }
+                if !url.isFileURL { AssetCache.write(data, for: url) }
                 return data
             }
             flight = DataFlight(task)

@@ -56,6 +56,48 @@ final class ArtworkRotation {
         probeMemo.removeAll(keepingCapacity: true)
     }
 
+    // MARK: Custom artwork
+
+    /// The person's own choices, "id|role" -> web link or "file:<name>". They win over rotation and pinning.
+    private(set) var custom: [String: String] = UserDefaults.standard.dictionary(forKey: "artwork.custom") as? [String: String] ?? [:]
+
+    /// Application Support, not Caches: an imported photo can't be downloaded again.
+    private static var customFolder: URL {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("custom-art", isDirectory: true)
+    }
+
+    /// Only the file name is stored, because the app's container path changes between installs.
+    static func saveCustomFile(_ data: Data) -> String? {
+        let name = UUID().uuidString
+        do {
+            try FileManager.default.createDirectory(at: customFolder, withIntermediateDirectories: true)
+            try data.write(to: customFolder.appendingPathComponent(name), options: .atomic)
+        } catch { return nil }
+        return "file:" + name
+    }
+
+    private func customURL(_ id: String, _ role: ArtworkRole) -> URL? {
+        guard let value = custom["\(id)|\(role.rawValue)"] else { return nil }
+        return value.hasPrefix("file:") ? Self.customFolder.appendingPathComponent(String(value.dropFirst(5))) : URL(string: value)
+    }
+
+    func hasCustom(_ id: String, role: ArtworkRole) -> Bool { custom["\(id)|\(role.rawValue)"] != nil }
+
+    func setCustom(_ value: String?, id: String, role: ArtworkRole) {
+        let key = "\(id)|\(role.rawValue)"
+        if let old = custom[key], old.hasPrefix("file:") {
+            try? FileManager.default.removeItem(at: Self.customFolder.appendingPathComponent(String(old.dropFirst(5))))
+        }
+        custom[key] = value
+        UserDefaults.standard.set(custom, forKey: "artwork.custom")
+    }
+
+    /// What to show for a title where artwork doesn't rotate.
+    func url(for item: MetaPreview, role: ArtworkRole) -> URL? {
+        customURL(item.id, role) ?? (role == .poster ? item.posterURL : item.backdropURL)
+    }
+
     // MARK: Keep current poster
 
     func isPinned(_ id: String) -> Bool { pinned[id] != nil }
@@ -100,6 +142,7 @@ final class ArtworkRotation {
     /// (TMDB "original", typically 1920 px or more), since it fills the screen width and is looked at closely.
     /// On a restricted network, or if the full-size file isn't available, it shows the 1280 px version instead.
     func detailBackdrop(for item: MetaPreview) -> Choice {
+        if let mine = customURL(item.id, .backdrop) { return Choice(url: mine, fallback: nil) }
         let day = epoch
         let standard = Choice(url: item.heroURL(wide: true), fallback: nil)      // w1280, one step above the old w780
         let tmdbBackdrop = item.background.flatMap(URL.init(string:)).flatMap { $0.host == "image.tmdb.org" ? $0 : nil }
@@ -113,6 +156,7 @@ final class ArtworkRotation {
 
     private func choose(item: MetaPreview, role: ArtworkRole, base: URL?, build: (String) -> URL?) -> Choice {
         let day = epoch                                    // read here so views re-evaluate when the epoch moves
+        if let mine = customURL(item.id, role) { return Choice(url: mine, fallback: nil) }
         let standard = Choice(url: base, fallback: nil)
         guard let path = pick(id: item.id, role: role, base: base, epoch: day),
               let rotated = build(path), rotated != base,

@@ -90,6 +90,8 @@ extension View {
         self
             .navigationDestination(for: MetaPreview.self) { DetailView(item: $0) }
             .navigationDestination(for: ResumeTarget.self) { DetailView(item: $0.item, startSeason: $0.season, startEpisode: $0.episode) }
+            .navigationDestination(for: CastMember.self) { PersonView(person: $0) }
+            .navigationDestination(for: CastList.self) { CastGridView(list: $0) }
             .navigationDestination(for: CatalogRow.self) { row in PushedFoldPage { CatalogGridView(row: row) } }
     }
 }

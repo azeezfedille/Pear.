@@ -10,10 +10,10 @@ import AppKit
 
 // The update check, the same idea as the desktop app's (UpdateNotice.kt / ReleaseCheck.kt):
 // a few seconds after launch and then every six hours it reads the GitHub releases of `UpdateConfig.repo`, and the tag
-// number alone decides: a release with a higher version than this build, carrying an .ipa, is an update. Its file
-// downloads in the background with a progress bar, then the card offers Update now / Later.
-// iOS cannot replace itself, so Update now hands the downloaded .ipa to the share sheet (LiveContainer, SideStore,
-// Files, ...). Nothing shows when the app is up to date, offline, or a background download fails (the next check retries).
+// number alone decides: a release with a higher version than this build, carrying an .ipa, is an update. Nothing
+// downloads until the person taps Update now; the card then shows progress and offers Install.
+// iOS cannot replace itself, so Install hands the downloaded .ipa to the share sheet (LiveContainer, SideStore,
+// Files, ...). Nothing shows when the app is up to date, or offline.
 
 // MARK: - Config
 
@@ -25,7 +25,7 @@ enum UpdateConfig {
 
     /// The version this build is: MARKETING_VERSION in project.yml. Bump it with every release you tag.
     static var currentVersion: String {
-        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.1.4"
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.1.5"
     }
 
     /// How often the app checks again while it runs.
@@ -89,9 +89,10 @@ struct GitHubRelease: Decodable {
     let draft: Bool
     let prerelease: Bool
     let assets: [GitHubAsset]
+    let body: String?
 
     private enum CodingKeys: String, CodingKey {
-        case tagName = "tag_name", draft, prerelease, assets
+        case tagName = "tag_name", draft, prerelease, assets, body
     }
 
     init(from decoder: Decoder) throws {
@@ -100,6 +101,7 @@ struct GitHubRelease: Decodable {
         draft = try c.decodeIfPresent(Bool.self, forKey: .draft) ?? false
         prerelease = try c.decodeIfPresent(Bool.self, forKey: .prerelease) ?? false
         assets = try c.decodeIfPresent([GitHubAsset].self, forKey: .assets) ?? []
+        body = try c.decodeIfPresent(String.self, forKey: .body)
     }
 }
 
@@ -135,6 +137,22 @@ struct ReleaseAsset: Equatable {
 struct AvailableUpdate: Equatable {
     let version: String
     let asset: ReleaseAsset
+    /// Markdown notes of every release newer than this build, newest first. Empty when none were written.
+    let notes: String
+}
+
+extension AvailableUpdate: Identifiable { var id: String { version } }
+
+/// The notes of all releases between this build and the newest, so skipped versions are not lost.
+private func notesSince(_ current: PearVersion, in releases: [GitHubRelease]) -> String {
+    let newer = releases.compactMap { r -> (PearVersion, String, String)? in
+        let text = releaseVersionText(r.tagName)
+        guard !r.draft, let v = PearVersion.parse(text), v > current,
+              r.assets.contains(where: { $0.name.lowercased().hasSuffix(".ipa") }),
+              let body = r.body?.trimmingCharacters(in: .whitespacesAndNewlines), !body.isEmpty else { return nil }
+        return (v, text, body)
+    }
+    return newer.sorted { $0.0 > $1.0 }.map { "## Version \($0.1)\n\($0.2)" }.joined(separator: "\n")
 }
 
 /// What the app does about the newest release. Only the version number decides.
@@ -210,7 +228,8 @@ func checkForRelease(repo: String, current: String) async -> ReleaseDecision {
         return .unknown("the release's file link does not read")
     }
     let file = ReleaseAsset(name: asset.name, url: fileURL, size: asset.size, sha256: sha256Of(asset))
-    return .available(AvailableUpdate(version: releaseVersionText(release.tagName), asset: file))
+    return .available(AvailableUpdate(version: releaseVersionText(release.tagName), asset: file,
+                                      notes: notesSince(now, in: releases)))
 }
 
 // MARK: - Download
@@ -379,9 +398,9 @@ struct UpdateProgress: Equatable {
 
 /// Where the notice is in an update. No phase at all (nil) means no card.
 enum UpdatePhase: Equatable {
-    /// A newer release exists, but the connection is cellular or Low Data Mode, so nothing downloads until the person says so.
+    /// A newer release exists. Nothing downloads until the person says so.
     case available(AvailableUpdate)
-    /// The file is coming down in the background.
+    /// The person asked for the update and the file is coming down.
     case downloading(AvailableUpdate)
     /// The file is on disk and checked: the person can update now, or later.
     case ready(AvailableUpdate, URL)
@@ -405,7 +424,8 @@ final class UpdateChecker {
     @ObservationIgnored private var loop: Task<Void, Never>?
     @ObservationIgnored private var busy = false
     @ObservationIgnored private var dismissed = false
-    @ObservationIgnored private var retryNeeded = false
+    /// The last download the person started did not finish.
+    private(set) var downloadFailed = false
     @ObservationIgnored private var lastCheck = Date.distantPast
 
     private init() {}
@@ -432,10 +452,10 @@ final class UpdateChecker {
     }
 
     /// The loop's sleep does not run while the app is suspended, so coming back checks again when six hours have
-    /// passed, or when a download was cut off.
+    /// passed.
     func foreground() {
         guard loop != nil else { return }
-        guard retryNeeded || Date().timeIntervalSince(lastCheck) >= UpdateConfig.recheck else { return }
+        guard Date().timeIntervalSince(lastCheck) >= UpdateConfig.recheck else { return }
         Task { await check() }
     }
 
@@ -445,13 +465,13 @@ final class UpdateChecker {
         phase = nil
     }
 
-    /// Download on a cellular or Low Data Mode connection, after the person agreed.
+    /// Update now: starts the download. The only way one begins.
     func downloadNow() {
         guard !busy, case .available(let update)? = phase else { return }
         Task { await download(update) }
     }
 
-    /// Update now: the file goes to the share sheet, where the person picks the app that installs it.
+    /// Install: the file goes to the share sheet, where the person picks the app that installs it.
     func installNow() {
         guard case .ready(let update, let file)? = phase else { return }
         presentShareSheet(for: file) { [weak self] completed in
@@ -470,17 +490,11 @@ final class UpdateChecker {
         // Once there is a card, or the person said Later, the check leaves it alone.
         guard !busy, phase == nil, !dismissed else { return }
         busy = true
-        retryNeeded = false
         lastCheck = Date()
         defer { busy = false }
         switch await checkForRelease(repo: UpdateConfig.repo, current: UpdateConfig.currentVersion) {
         case .available(let update):
-            let net = NetworkConditions.current
-            if net.expensive || net.constrained {
-                phase = .available(update)
-            } else {
-                await download(update)
-            }
+            phase = .available(update)
         case .upToDate:
             // Installed (or never needed): a file left over from an earlier download is no use any more.
             try? FileManager.default.removeItem(at: UpdateFiles.folder)
@@ -490,9 +504,9 @@ final class UpdateChecker {
     }
 
     private func download(_ update: AvailableUpdate) async {
-        let wasBusy = busy
         busy = true
-        defer { busy = wasBusy }
+        defer { busy = false }
+        downloadFailed = false
         phase = .downloading(update)
         progress = UpdateProgress()
         do {
@@ -503,10 +517,9 @@ final class UpdateChecker {
         } catch is CancellationError {
             phase = nil
         } catch {
-            // Quiet: the next check tries again.
             updateLog.error("the update did not download: \(error.localizedDescription, privacy: .public)")
-            phase = nil
-            retryNeeded = true
+            phase = .available(update)
+            downloadFailed = true
         }
     }
 

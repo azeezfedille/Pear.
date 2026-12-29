@@ -50,6 +50,8 @@ struct PosterContextMenu: View {
     var artwork = true
     /// Opens Watch Party for this title. The sheet is presented by the card (see `PosterPartyModifier`).
     var onParty: () -> Void = {}
+    /// Opens the artwork picker. Left out where the card can't present it.
+    var onArtwork: (() -> Void)? = nil
     /// Opens the detail page without pushing onto a NavigationStack.
     var onDetails: (() -> Void)? = nil
     @Environment(WatchHistory.self) private var history
@@ -101,6 +103,9 @@ struct PosterContextMenu: View {
                 Label("Details", systemImage: "info.circle")
             }
         }
+        if let onArtwork {
+            Button(action: onArtwork) { Label("Change Artwork", systemImage: "photo") }
+        }
         Button(action: onParty) {
             Label("Watch Party", systemImage: "person.2")
         }
@@ -112,10 +117,12 @@ struct PosterContextMenu: View {
 struct PosterPartyModifier: ViewModifier {
     let item: MetaPreview
     @State private var showParty = false
+    @State private var showArtwork = false
 
     func body(content: Content) -> some View {
         content
-            .contextMenu { PosterContextMenu(item: item, onParty: { showParty = true }) }
+            .contextMenu { PosterContextMenu(item: item, onParty: { showParty = true }, onArtwork: { showArtwork = true }) }
+            .sheet(isPresented: $showArtwork) { ArtworkSheet(item: item) }
             .sheet(isPresented: $showParty) { PartySheet(suggest: item) }
     }
 }

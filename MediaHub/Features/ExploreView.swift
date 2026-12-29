@@ -145,7 +145,6 @@ struct ExploreView: View {
             Color.clear.overlay { if let ambient { AmbientPoster(url: ArtworkRotation.shared.url(for: ambient, role: .poster)).scaleEffect(3).blur(radius: 70).opacity(0.35) } }
                 .clipped().ignoresSafeArea().animation(.easeInOut(duration: 0.5), value: ambient?.id)
         }
-        .sidebarBleed(extendsPage: false)
         .collapsesSidebarOnScroll()
         .refreshable { items = []; page = 0; done = false; await loadMore(); suggestedKey = ""; await suggest() }
     }

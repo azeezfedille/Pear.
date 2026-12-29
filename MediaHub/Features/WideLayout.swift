@@ -479,6 +479,69 @@ struct CatalogueRef: Identifiable {
     }
 }
 
+// MARK: - Page beside the sidebar
+
+/// Places a stack next to the sidebar while the sidebar folds. Resizing a page on every frame of the fold re-wraps
+/// its grids and text each time, so a padded page is laid out once at the wider size and only slid (which costs
+/// nothing): folding lays out first and then slides, unfolding slides first and lays out at the end. Hidden tabs
+/// wait until they are shown. Pages that bleed under the sidebar keep following its width directly.
+private struct SidebarStackFrame: ViewModifier {
+    let width: CGFloat
+    let bleeds: Bool
+    let active: Bool
+
+    /// The sidebar width the padded page is currently laid out for.
+    @State private var laid: CGFloat?
+    @State private var slide: CGFloat = 0
+    /// Bumped on every change, so a finished or queued step from an older one does nothing.
+    @State private var turn = 0
+
+    private static let motion = Animation.easeInOut(duration: 0.22)
+
+    func body(content: Content) -> some View {
+        let inset = bleeds ? width : (laid ?? width)
+        content
+            .padding(.leading, bleeds ? 0 : inset)
+            .safeAreaPadding(.leading, bleeds ? inset : 0)
+            .environment(\.sidebarInset, bleeds ? inset : 0)
+            .offset(x: bleeds ? 0 : slide)
+            .onAppear { if laid == nil { laid = width } }
+            .onChange(of: width) { _, new in
+                guard active else { return }
+                if bleeds { settle(new) } else { move(to: new) }
+            }
+            .onChange(of: active) { _, on in if on { settle(width) } }
+    }
+
+    private func settle(_ new: CGFloat) {
+        turn += 1
+        var instant = Transaction()
+        instant.disablesAnimations = true
+        withTransaction(instant) { laid = new; slide = 0 }
+    }
+
+    private func move(to new: CGFloat) {
+        turn += 1
+        let mine = turn
+        let old = laid ?? new
+        if new < old {
+            var instant = Transaction()
+            instant.disablesAnimations = true
+            withTransaction(instant) { slide += old - new; laid = new }
+            // Next turn of the run loop, so the starting position is on screen before it animates away.
+            Task { @MainActor in
+                if mine == turn { withAnimation(Self.motion) { slide = 0 } }
+            }
+        } else {
+            withAnimation(Self.motion) {
+                slide = new - old
+            } completion: {
+                if mine == turn { settle(new) }
+            }
+        }
+    }
+}
+
 // MARK: - Sidebar shell
 
 /// iPad (and opt-in iPhone landscape) container: profile + clock, the destinations (Search and the user's four tabs) and the add-on catalogues
@@ -632,13 +695,12 @@ struct SidebarShell: View {
     }
 
     @ViewBuilder
-    private func stack<V: View>(_ key: String, width: CGFloat, home: Bool = false, @ViewBuilder _ content: () -> V) -> some View {
+    private func stack<V: View>(_ key: String, width: CGFloat, active: Bool, home: Bool = false,
+                                @ViewBuilder _ content: () -> V) -> some View {
         let b: Bool = stackBleeds(key, home: home)
         content()
-            .padding(.leading, b ? 0 : width)
-            .safeAreaPadding(.leading, b ? width : 0)
+            .modifier(SidebarStackFrame(width: width, bleeds: b, active: active))
             .environment(\.sidebarBleeds, b)
-            .environment(\.sidebarInset, b ? width : 0)
             .environment(\.shellStackKey, key)
     }
 
@@ -646,7 +708,7 @@ struct SidebarShell: View {
         ZStack {
             ForEach(AppTab.allCases) { t in
                 if visited.contains(t) || tab == t {
-                    stack("tab-\(t)", width: width, home: t == .home) { page(t) }
+                    stack("tab-\(t)", width: width, active: shown(t), home: t == .home) { page(t) }
                         .environment(\.pageActive, shown(t))
                         .environment(\.feedCollapse, tabFolds[t])
                         .opacity(shown(t) ? 1 : 0)
@@ -656,11 +718,11 @@ struct SidebarShell: View {
             }
             if let id = catalogueID {
                 if let ref = catalogues.first(where: { $0.id == id }) {
-                    stack("catalogue", width: width) { CataloguePage(ref: ref).id(ref.id) }
+                    stack("catalogue", width: width, active: true) { CataloguePage(ref: ref).id(ref.id) }
                         .environment(\.feedCollapse, catalogueFold)
                 } else if id.hasPrefix("local:") {
                     let ref = CatalogueRef(localID: id)
-                    stack("catalogue", width: width) { CataloguePage(ref: ref).id(ref.id) }
+                    stack("catalogue", width: width, active: true) { CataloguePage(ref: ref).id(ref.id) }
                         .environment(\.feedCollapse, catalogueFold)
                 }
             }
@@ -701,14 +763,20 @@ struct SidebarShell: View {
         VStack(alignment: .leading, spacing: 0) {
             header
             VStack(spacing: 6) { ForEach(navConfig.sidebarOrder) { navRow($0) } }
-            if compact {
+            if baseWidth < 100 {
                 Spacer(minLength: 0)
             } else {
+                // Stays built while folded, at its open width: rebuilding the list (and its stills) or re-wrapping
+                // it on each frame is what made the fold stutter. Folding only fades and clips it.
                 SidebarColumn(catalogueID: $catalogueID, catalogues: catalogues)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                    .frame(width: baseWidth - (effectiveSidebarStyle == .liquid ? 36 : 32), alignment: .topLeading)
+                    .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                     // The list's scroll view bleeds into the bottom safe area, which would draw its rows (and
                     // "Show less") below the panel. Keep them inside the panel.
                     .clipped()
+                    .opacity(compact ? 0 : 1)
+                    .allowsHitTesting(!compact)
+                    .accessibilityHidden(compact)
             }
         }
         .padding(.horizontal, sidebarHorizontalPadding)

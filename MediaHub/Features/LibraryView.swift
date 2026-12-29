@@ -79,10 +79,13 @@ struct LibraryView: View {
         }
     }
 
-    /// What the calendar follows: every saved or watched show, and the movies still on the wishlist.
+    /// What the calendar follows: saved shows and wishlisted movies. Titles that were only played (the local
+    /// "Watching" section comes from watch history) are not in the library, so they stay out.
     private func tracked(_ secs: [LibSection]) -> (shows: [MetaPreview], movies: [MetaPreview]) {
         var seen = Set<String>()
-        let shows = secs.flatMap(\.items).filter { $0.type == "series" && seen.insert($0.id).inserted }
+        // Simkl's sections are its saved lists; on this device only `local.entries` is what the user saved.
+        let saved = prefs.usesSimkl(simkl) ? secs.flatMap(\.items) : local.entries.map(\.item)
+        let shows = saved.filter { $0.type == "series" && seen.insert($0.id).inserted }
         let movies = (secs.first { $0.id == "plan" }?.items ?? []).filter { $0.type != "series" && seen.insert($0.id).inserted }
         return (shows, movies)
     }

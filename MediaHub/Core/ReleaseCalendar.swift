@@ -27,7 +27,7 @@ struct Release: Identifiable, Hashable, Sendable {
 
     var countdown: String {
         switch daysAway {
-        case ..<0: return "Out now"
+        case ..<0: return "Out now"          // only if the page stays open past midnight
         case 0: return "Today!"
         case 1: return "Tomorrow"
         case 2...30: return "In \(daysAway) days"
@@ -114,15 +114,12 @@ final class ReleaseCalendar {
         let today = cal.startOfDay(for: .now)
 
         if item.type != "series" {
-            // Two weeks of "Out now", so a wishlisted movie doesn't vanish on release day.
-            guard let date = day(details.releaseDate),
-                  let from = cal.date(byAdding: .day, value: -14, to: today), date >= from else { return [] }
+            guard let date = day(details.releaseDate), date >= today else { return [] }
             return [Release(item: item, date: date)]
         }
 
-        guard let from = cal.date(byAdding: .day, value: -7, to: today) else { return [] }
-        // Nothing recent and nothing coming for a show that finished long ago: skip the episode requests.
-        if ["Ended", "Canceled"].contains(details.status ?? ""), let last = day(details.lastAirDate), last < from { return [] }
+        // Nothing coming for a show that finished long ago: skip the episode requests.
+        if ["Ended", "Canceled"].contains(details.status ?? ""), let last = day(details.lastAirDate), last < today { return [] }
         // Only the newest season that has started, and any announced after it, can hold upcoming episodes.
         let seasons = (details.seasons ?? []).filter { $0.seasonNumber > 0 }
         let started = seasons.filter { (day($0.airDate) ?? .distantFuture) <= today }.map(\.seasonNumber).max() ?? 0
@@ -132,7 +129,7 @@ final class ReleaseCalendar {
             let episodes = await TMDBClient.shared.episodes(for: item.id, type: item.type, season: season)
             var byDay: [Date: [TMDBClient.EpisodeInfo]] = [:]
             for e in episodes {
-                if let date = day(e.airDate), date >= from { byDay[date, default: []].append(e) }
+                if let date = day(e.airDate), date >= today { byDay[date, default: []].append(e) }
             }
             for (date, list) in byDay {
                 guard let first = list.min(by: { $0.episodeNumber < $1.episodeNumber }) else { continue }

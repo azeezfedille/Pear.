@@ -11,7 +11,6 @@ struct ProfileDetailView: View {
     @Environment(WatchLog.self) private var log
     @Environment(ThemeStore.self) private var theme
     @Environment(AddonStore.self) private var addons
-    @Environment(DownloadManager.self) private var downloads
     @AppStorage("tmdb.key") private var tmdbKey = ""
     @AppStorage("tvdb.key") private var tvdbKey = ""
     @AppStorage("mdblist.key") private var mdbKey = ""
@@ -116,8 +115,7 @@ struct ProfileDetailView: View {
     private var downloadsCard: some View {
         card("Downloads", symbol: "arrow.down.circle.fill") {
             HStack {
-                Text(downloads.records.isEmpty ? "Nothing downloaded yet"
-                     : "\(downloads.records.count) saved · \(DownloadFiles.sizeString(downloads.usedBytes)) used")
+                DownloadsSummaryText(empty: "Nothing downloaded yet", suffix: " used")
                     .font(.archivo(.footnote)).foregroundStyle(.secondary)
                 Spacer()
                 NavigationLink { DownloadsView() } label: { Text("Open").font(.archivo(.footnote, weight: .semibold)) }

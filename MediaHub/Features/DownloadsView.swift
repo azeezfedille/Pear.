@@ -20,13 +20,100 @@ struct DownloadSpeedText: View {
     var prefix = ""
 
     var body: some View {
-        if let s = downloads.speeds[id] {
+        if let s = downloads.live[id]?.speed {
             TimelineView(.periodic(from: .now, by: 2)) { ctx in
                 let stalled = ctx.date.timeIntervalSince(s.at) > 5 || s.bytesPerSecond < 1
                 Text(prefix + (stalled ? "Stalled" : DownloadFiles.speedString(s.bytesPerSecond)))
                     .monospacedDigit()
             }
         }
+    }
+}
+
+/// The bar and numbers of a running download: the only part of its row that a progress tick redraws.
+private struct DownloadingStatus: View {
+    @Environment(DownloadManager.self) private var downloads
+    @Environment(ThemeStore.self) private var theme
+    let record: DownloadRecord
+
+    var body: some View {
+        let r = downloads.current(record)
+        VStack(alignment: .leading, spacing: 4) {
+            ProgressView(value: r.progress).tint(theme.accent)
+            HStack(spacing: 8) {
+                Text(r.expectedBytes > 0
+                     ? "\(Int(r.progress * 100))% · \(DownloadFiles.sizeString(r.bytes)) of \(DownloadFiles.sizeString(r.expectedBytes))"
+                     : DownloadFiles.sizeString(r.bytes))
+                Spacer(minLength: 0)
+                DownloadSpeedText(id: r.id)
+            }
+            .font(.archivo(.caption)).monospacedDigit().foregroundStyle(.secondary)
+            .lineLimit(1).minimumScaleFactor(0.8)
+        }
+    }
+}
+
+/// The size of a set of downloads, which grows while one of them is running.
+private struct DownloadSizeText: View {
+    @Environment(DownloadManager.self) private var downloads
+    let records: [DownloadRecord]
+    /// Text placed in front of the size.
+    var prefix = ""
+
+    var body: some View { Text(prefix + DownloadFiles.sizeString(downloads.bytes(of: records))) }
+}
+
+/// "3 saved · 1.2 GB", for the places that link to the Downloads page.
+struct DownloadsSummaryText: View {
+    @Environment(DownloadManager.self) private var downloads
+    /// Shown when nothing is saved.
+    let empty: String
+    var suffix = ""
+
+    var body: some View {
+        Text(downloads.records.isEmpty ? empty
+             : "\(downloads.records.count) saved · \(DownloadFiles.sizeString(downloads.usedBytes))\(suffix)")
+    }
+}
+
+/// Free space on the device. Asking iOS for it can be slow, so it is read in the background.
+@MainActor @Observable
+private final class DiskSpace {
+    private(set) var free: Int64?
+
+    /// Reads it now and then every few seconds, until the calling task is cancelled.
+    func watch() async {
+        while !Task.isCancelled {
+            let now = await Task.detached(priority: .utility) { DownloadFiles.freeBytes }.value
+            guard !Task.isCancelled else { return }
+            if now != free { free = now }
+            try? await Task.sleep(nanoseconds: 5_000_000_000)
+        }
+    }
+}
+
+/// Used and free space. A view of its own, so that neither redraws the rest of the page when it changes.
+private struct StorageCard: View {
+    @Environment(DownloadManager.self) private var downloads
+    @Environment(ThemeStore.self) private var theme
+    let disk: DiskSpace
+
+    var body: some View {
+        let used = downloads.usedBytes
+        let count = downloads.records.count
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text(DownloadFiles.sizeString(used)).font(.archivo(.title, weight: .bold))
+                Text("used").foregroundStyle(.secondary)
+                Spacer()
+                Text("\(count) item\(count == 1 ? "" : "s")").font(.archivo(.footnote)).foregroundStyle(.secondary)
+            }
+            if let free = disk.free {
+                ProgressView(value: Double(used), total: Double(max(used + free, 1))).tint(theme.accent)
+                Text("\(DownloadFiles.sizeString(free)) free on this device").font(.archivo(.footnote)).foregroundStyle(.secondary)
+            }
+        }
+        .padding(.vertical, 4)
     }
 }
 
@@ -38,6 +125,7 @@ struct DownloadsView: View {
     @Environment(ThemeStore.self) private var theme
     @State private var playRequest: PlayRequest?
     @State private var pending: Pending?
+    @State private var disk = DiskSpace()
 
     private struct Pending {
         let title: String, button: String, message: String
@@ -48,14 +136,12 @@ struct DownloadsView: View {
         let number: Int
         let records: [DownloadRecord]
         var id: Int { number }
-        var bytes: Int64 { records.reduce(0) { $0 + $1.bytes } }
     }
 
     private struct Show: Identifiable {
         let id: String                      // imdb id
         let item: MetaPreview
         let records: [DownloadRecord]
-        var bytes: Int64 { records.reduce(0) { $0 + $1.bytes } }
         var isSeries: Bool { records.contains(where: \.isEpisode) }
         var seasons: [SeasonGroup] {
             Dictionary(grouping: records.filter(\.isEpisode), by: { $0.season ?? 0 })
@@ -90,6 +176,8 @@ struct DownloadsView: View {
             }
         }
         .listStyle(.insetGrouped)
+        // Restarts when a download is added or removed, so the free space is read again at once.
+        .task(id: downloads.records.count) { await disk.watch() }
         .overlay {
             if list.isEmpty {
                 ContentUnavailableView("No downloads", systemImage: "arrow.down.circle",
@@ -110,23 +198,8 @@ struct DownloadsView: View {
     // MARK: Storage
 
     private var storageSection: some View {
-        let used = downloads.usedBytes
-        let free = DownloadFiles.freeBytes
-        let count = downloads.records.count
-        return Section {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    Text(DownloadFiles.sizeString(used)).font(.archivo(.title, weight: .bold))
-                    Text("used").foregroundStyle(.secondary)
-                    Spacer()
-                    Text("\(count) item\(count == 1 ? "" : "s")").font(.archivo(.footnote)).foregroundStyle(.secondary)
-                }
-                if let free {
-                    ProgressView(value: Double(used), total: Double(max(used + free, 1))).tint(theme.accent)
-                    Text("\(DownloadFiles.sizeString(free)) free on this device").font(.archivo(.footnote)).foregroundStyle(.secondary)
-                }
-            }
-            .padding(.vertical, 4)
+        Section {
+            StorageCard(disk: disk)
             if downloads.hasPausable {
                 Button("Pause All", systemImage: "pause.circle") { downloads.pauseAll() }
             }
@@ -134,6 +207,8 @@ struct DownloadsView: View {
                 Button("Resume All", systemImage: "play.circle") { downloads.resumeAll() }
             }
             Button("Delete All Downloads", systemImage: "trash", role: .destructive) {
+                let count = downloads.records.count
+                let used = downloads.usedBytes
                 pending = Pending(title: "Delete all downloads?", button: "Delete \(count) item\(count == 1 ? "" : "s")",
                                   message: "Frees \(DownloadFiles.sizeString(used)). Anything still downloading is cancelled.",
                                   run: { downloads.deleteAll() })
@@ -145,15 +220,15 @@ struct DownloadsView: View {
 
     private func showHeader(_ show: Show) -> some View {
         let n = show.records.count
-        let sub = show.isSeries ? "\(n) episode\(n == 1 ? "" : "s") · \(DownloadFiles.sizeString(show.bytes))"
-                                : DownloadFiles.sizeString(show.bytes)
+        let lead = show.isSeries ? "\(n) episode\(n == 1 ? "" : "s") · " : ""
         return HStack(spacing: 12) {
             RemoteImage(url: show.item.posterURL, size: 60).frame(width: 40, height: 60)
                 .background(Color.white.opacity(0.08))
                 .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
             VStack(alignment: .leading, spacing: 2) {
                 Text(show.item.name).font(.archivo(.headline)).foregroundStyle(.primary).lineLimit(2)
-                Text(sub).font(.archivo(.caption)).foregroundStyle(.secondary)
+                DownloadSizeText(records: show.records, prefix: lead)
+                    .font(.archivo(.caption)).foregroundStyle(.secondary)
             }
             Spacer(minLength: 0)
             Menu {
@@ -171,7 +246,7 @@ struct DownloadsView: View {
         return HStack {
             VStack(alignment: .leading, spacing: 2) {
                 Text(sn.number == 0 ? "Specials" : "Season \(sn.number)").font(.archivo(.headline))
-                Text("\(n) episode\(n == 1 ? "" : "s") · \(DownloadFiles.sizeString(sn.bytes))")
+                DownloadSizeText(records: sn.records, prefix: "\(n) episode\(n == 1 ? "" : "s") · ")
                     .font(.archivo(.caption)).foregroundStyle(.secondary)
             }
             Spacer()
@@ -269,18 +344,7 @@ struct DownloadsView: View {
             Label(DownloadFiles.sizeString(r.bytes), systemImage: "arrow.down.circle.fill")
                 .font(.archivo(.caption)).foregroundStyle(.secondary)
         case .downloading:
-            VStack(alignment: .leading, spacing: 4) {
-                ProgressView(value: r.progress).tint(theme.accent)
-                HStack(spacing: 8) {
-                    Text(r.expectedBytes > 0
-                         ? "\(Int(r.progress * 100))% · \(DownloadFiles.sizeString(r.bytes)) of \(DownloadFiles.sizeString(r.expectedBytes))"
-                         : DownloadFiles.sizeString(r.bytes))
-                    Spacer(minLength: 0)
-                    DownloadSpeedText(id: r.id)
-                }
-                .font(.archivo(.caption)).monospacedDigit().foregroundStyle(.secondary)
-                .lineLimit(1).minimumScaleFactor(0.8)
-            }
+            DownloadingStatus(record: r)
         case .paused:
             VStack(alignment: .leading, spacing: 4) {
                 if r.progress > 0 { ProgressView(value: r.progress).tint(Color.secondary) }
@@ -307,7 +371,7 @@ struct DownloadsView: View {
     private func confirm(_ show: Show) {
         let n = show.records.count
         pending = Pending(title: "Delete \(show.item.name)?", button: "Delete \(n) download\(n == 1 ? "" : "s")",
-                          message: "Frees \(DownloadFiles.sizeString(show.bytes)).",
+                          message: "Frees \(DownloadFiles.sizeString(downloads.bytes(of: show.records))).",
                           run: { downloads.delete(imdb: show.id) })
     }
 
@@ -315,7 +379,7 @@ struct DownloadsView: View {
         let n = sn.records.count
         let name = sn.number == 0 ? "Specials" : "Season \(sn.number)"
         pending = Pending(title: n == 1 ? "Delete episode?" : "Delete \(name)?", button: "Delete \(n) episode\(n == 1 ? "" : "s")",
-                          message: "Frees \(DownloadFiles.sizeString(sn.bytes)).",
+                          message: "Frees \(DownloadFiles.sizeString(downloads.bytes(of: sn.records))).",
                           run: { downloads.delete(imdb: show.id, season: sn.number) })
     }
 }

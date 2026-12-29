@@ -72,7 +72,7 @@ struct EpisodeCard<Actions: View>: View {
             VStack(alignment: .leading, spacing: 0) {
                 if watched { badge("checkmark.circle.fill", "Watched") }
                 else if upNext { badge(nil, "UP NEXT", fill: theme.accent, text: theme.onAccent) }
-                if let download { downloadBadge(download, below: watched || upNext) }
+                if let download { DownloadBadge(record: download, scale: scale, below: watched || upNext) }
             }
         }
         .overlay(alignment: .topTrailing) {
@@ -177,25 +177,6 @@ struct EpisodeCard<Actions: View>: View {
         .allowsHitTesting(false)
     }
 
-    /// Saved / saving state. Solid accent once the file is on the device.
-    private func downloadBadge(_ d: DownloadRecord, below: Bool) -> some View {
-        let symbol: String, label: String
-        switch d.state {
-        case .done: symbol = "arrow.down.circle.fill"; label = "Downloaded"
-        case .downloading: symbol = "arrow.down.circle"; label = "\(Int(d.progress * 100))%"
-        case .paused: symbol = "pause.circle"; label = "Paused"
-        case .queued: symbol = "clock"; label = "Queued"
-        case .failed: symbol = "exclamationmark.triangle.fill"; label = "Failed"
-        }
-        let done = d.state == .done
-        return HStack(spacing: 4 * scale) { Image(systemName: symbol); Text(label).monospacedDigit() }
-            .font(.archivo(size: 11 * scale, weight: .bold)).foregroundStyle(done ? theme.onAccent : .white)
-            .padding(.horizontal, 8 * scale).padding(.vertical, 4 * scale)
-            .background(done ? theme.accent : Color.black.opacity(0.55), in: Capsule())
-            .padding(.leading, 10 * scale).padding(.top, below ? 0 : 10 * scale)
-            .allowsHitTesting(false)
-    }
-
     private func badge(_ symbol: String?, _ label: String, fill: Color = .black.opacity(0.55), text: Color = .white) -> some View {
         HStack(spacing: 4 * scale) {
             if let symbol { Image(systemName: symbol) }
@@ -260,5 +241,35 @@ private struct ShimmerText: View {
                 withAnimation(.linear(duration: 3.4).repeatForever(autoreverses: false)) { sweep = true }
             }
             .accessibilityLabel(text.capitalized)
+    }
+}
+
+/// Saved / saving state. Solid accent once the file is on the device. A view of its own, so a progress tick redraws
+/// the badge and not the card or the page.
+private struct DownloadBadge: View {
+    @Environment(DownloadManager.self) private var downloads
+    @Environment(ThemeStore.self) private var theme
+    let record: DownloadRecord
+    let scale: CGFloat
+    /// Whether another badge sits above this one.
+    let below: Bool
+
+    var body: some View {
+        let d = downloads.current(record)
+        let symbol: String, label: String
+        switch d.state {
+        case .done: symbol = "arrow.down.circle.fill"; label = "Downloaded"
+        case .downloading: symbol = "arrow.down.circle"; label = "\(Int(d.progress * 100))%"
+        case .paused: symbol = "pause.circle"; label = "Paused"
+        case .queued: symbol = "clock"; label = "Queued"
+        case .failed: symbol = "exclamationmark.triangle.fill"; label = "Failed"
+        }
+        let done = d.state == .done
+        return HStack(spacing: 4 * scale) { Image(systemName: symbol); Text(label).monospacedDigit() }
+            .font(.archivo(size: 11 * scale, weight: .bold)).foregroundStyle(done ? theme.onAccent : .white)
+            .padding(.horizontal, 8 * scale).padding(.vertical, 4 * scale)
+            .background(done ? theme.accent : Color.black.opacity(0.55), in: Capsule())
+            .padding(.leading, 10 * scale).padding(.top, below ? 0 : 10 * scale)
+            .allowsHitTesting(false)
     }
 }

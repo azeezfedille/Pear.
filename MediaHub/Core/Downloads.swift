@@ -56,6 +56,21 @@ struct DownloadSpeed: Equatable {
     var at: Date
 }
 
+/// The numbers of one running transfer. Progress ticks change these and leave `records` alone, so a tick redraws only
+/// the views that show this download, not everything that lists downloads.
+@MainActor @Observable
+final class DownloadLive {
+    fileprivate(set) var bytes: Int64
+    fileprivate(set) var expectedBytes: Int64
+    fileprivate(set) var progress: Double
+    /// Nil until the first speed reading.
+    fileprivate(set) var speed: DownloadSpeed?
+
+    fileprivate init(_ r: DownloadRecord) {
+        bytes = r.bytes; expectedBytes = r.expectedBytes; progress = r.progress
+    }
+}
+
 // MARK: - HTTPS-only gate
 
 extension StreamItem {
@@ -131,9 +146,11 @@ enum DownloadResolver {
 final class DownloadManager {
     static let shared = DownloadManager()
 
+    /// Changes when a download is added, removed or changes state, never on a progress tick: while one is downloading,
+    /// its bytes and progress are in `live`.
     private(set) var records: [DownloadRecord] = []
-    /// Smoothed download speed per record id, only while that record is downloading.
-    private(set) var speeds: [String: DownloadSpeed] = [:]
+    /// Per record id, only while that record is downloading.
+    private(set) var live: [String: DownloadLive] = [:]
     /// Set by the app delegate when iOS relaunches us for finished background transfers.
     @ObservationIgnored var backgroundCompletion: (() -> Void)?
     @ObservationIgnored private var session: URLSession!
@@ -171,8 +188,18 @@ final class DownloadManager {
         record(imdb: imdb, season: season, episode: episode)?.state == .done
     }
 
-    /// Bytes on disk (finished files plus what in-progress ones have written so far).
-    var usedBytes: Int64 { records.reduce(0) { $0 + $1.bytes } }
+    /// `r` with the numbers of its running transfer filled in. A view that reads this follows the progress, so only the
+    /// row, badge or label that shows it should.
+    func current(_ r: DownloadRecord) -> DownloadRecord {
+        guard r.state == .downloading, let now = live[r.id] else { return r }
+        var out = r
+        out.bytes = now.bytes; out.expectedBytes = now.expectedBytes; out.progress = now.progress
+        return out
+    }
+
+    /// Bytes on disk for these records (finished files plus what in-progress ones have written so far).
+    func bytes(of list: [DownloadRecord]) -> Int64 { list.reduce(0) { $0 + current($1).bytes } }
+    var usedBytes: Int64 { bytes(of: records) }
     var hasActive: Bool { records.contains { $0.state == .queued || $0.state == .downloading } }
 
     func records(imdb: String, season: Int? = nil) -> [DownloadRecord] {
@@ -226,7 +253,6 @@ final class DownloadManager {
     func retry(_ id: String) {
         guard let i = records.firstIndex(where: { $0.id == id }), records[i].state == .failed else { return }
         records[i].state = .queued; records[i].error = nil; records[i].progress = 0; records[i].bytes = 0
-        speeds[id] = nil
         save(); pump()
     }
 
@@ -275,8 +301,9 @@ final class DownloadManager {
             records[i].state = .paused
         case .downloading:
             let name = records[i].fileName
+            records[i] = current(records[i])     // the record keeps where the transfer got to
             records[i].state = .paused
-            speeds[id] = nil
+            live[id] = nil
             session.getAllTasks { [weak self] tasks in
                 let task = tasks.first { $0.taskDescription == name } as? URLSessionDownloadTask
                 guard let task else { Task { @MainActor [weak self] in self?.pauseSaved(id, nil) }; return }
@@ -319,7 +346,7 @@ final class DownloadManager {
         guard !gone.isEmpty else { return }
         let names = Set(gone.compactMap(\.fileName))
         records.removeAll(where: match)
-        for r in gone { discardFile(r); speeds[r.id] = nil }
+        for r in gone { discardFile(r); live[r.id] = nil }
         session.getAllTasks { tasks in
             tasks.filter { names.contains($0.taskDescription ?? "") }.forEach { $0.cancel() }
         }
@@ -401,7 +428,7 @@ final class DownloadManager {
             task = session.downloadTask(with: req)
         }
         records[j] = r
-        speeds[id] = nil
+        live[id] = DownloadLive(r)
         save()
         task.taskDescription = r.fileName
         task.resume()
@@ -414,17 +441,21 @@ final class DownloadManager {
     fileprivate func progress(_ name: String, written: Int64, expected: Int64, speed: Double?) {
         // A callback that was already in flight when the download was paused must not revive its speed reading.
         guard let i = records.firstIndex(where: { $0.fileName == name }), records[i].state == .downloading else { return }
-        records[i].bytes = written
-        records[i].expectedBytes = max(expected, 0)
-        records[i].progress = expected > 0 ? Double(written) / Double(expected) : 0
-        if let speed { speeds[records[i].id] = DownloadSpeed(bytesPerSecond: speed, at: .now) }
+        let id = records[i].id
+        // There is none yet for a transfer that was already running when the app was relaunched.
+        let now = live[id] ?? DownloadLive(records[i])
+        if live[id] == nil { live[id] = now }
+        now.bytes = written
+        now.expectedBytes = max(expected, 0)
+        now.progress = expected > 0 ? Double(written) / Double(expected) : 0
+        if let speed { now.speed = DownloadSpeed(bytesPerSecond: speed, at: .now) }
     }
 
     fileprivate func finished(_ name: String, bytes: Int64) {
         guard let i = records.firstIndex(where: { $0.fileName == name }) else {
             try? FileManager.default.removeItem(at: DownloadFiles.url(for: name)); return   // deleted mid-transfer
         }
-        speeds[records[i].id] = nil
+        live[records[i].id] = nil
         resumedNames.remove(name)
         records[i].state = .done; records[i].progress = 1; records[i].bytes = bytes
         records[i].expectedBytes = bytes; records[i].error = nil
@@ -436,7 +467,7 @@ final class DownloadManager {
         if resumedNames.contains(name) {
             // The saved partial download couldn't be picked up: throw it away and start over once, same source.
             discardFile(records[i])      // also forgets `name` in resumedNames
-            speeds[records[i].id] = nil
+            live[records[i].id] = nil
             records[i].state = .queued; records[i].error = nil
             records[i].fileName = nil; records[i].bytes = 0; records[i].progress = 0
             save(); pump()
@@ -448,7 +479,7 @@ final class DownloadManager {
     private func fail(_ id: String, _ message: String) {
         guard let i = records.firstIndex(where: { $0.id == id }) else { return }
         discardFile(records[i])
-        speeds[id] = nil
+        live[id] = nil
         records[i].state = .failed; records[i].error = message
         records[i].fileName = nil; records[i].bytes = 0; records[i].progress = 0
         save(); pump()
@@ -461,13 +492,13 @@ final class DownloadManager {
     /// After a relaunch: anything marked downloading without a live transfer goes back in the queue.
     private func reconcile() {
         session.getAllTasks { [weak self] tasks in
-            let live = Set(tasks.compactMap(\.taskDescription))
+            let running = Set(tasks.compactMap(\.taskDescription))
             Task { @MainActor in
                 guard let self else { return }
                 for i in self.records.indices where self.records[i].state == .downloading {
-                    if let n = self.records[i].fileName, live.contains(n) { continue }
+                    if let n = self.records[i].fileName, running.contains(n) { continue }
                     self.records[i].state = .queued; self.records[i].progress = 0; self.records[i].bytes = 0
-                    self.speeds[self.records[i].id] = nil
+                    self.live[self.records[i].id] = nil
                 }
                 self.sweepOrphans()
                 self.save(); self.pump()
@@ -488,7 +519,7 @@ final class DownloadManager {
     // MARK: Persistence (a file, not UserDefaults: the list can grow)
 
     private func save() {
-        guard let d = try? JSONEncoder().encode(records) else { return }
+        guard let d = try? JSONEncoder().encode(records.map { current($0) }) else { return }
         try? d.write(to: DownloadFiles.index, options: .atomic)
         DownloadFiles.excludeFromBackup(DownloadFiles.index)
     }

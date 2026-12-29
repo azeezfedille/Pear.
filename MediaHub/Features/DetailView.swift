@@ -356,7 +356,7 @@ struct DetailView: View {
                     actionBar
                     if !isSeries, let imdb = imdbID,
                        let rec = downloads.record(imdb: imdb, season: nil, episode: nil) {
-                        downloadStatus(rec)
+                        MovieDownloadStatus(record: rec)
                     }
                     synopsis
                 }
@@ -450,7 +450,7 @@ struct DetailView: View {
             VStack(alignment: .leading, spacing: 12) {
                 actionBar
                 if !isSeries, let imdb = imdbID, let rec = downloads.record(imdb: imdb, season: nil, episode: nil) {
-                    downloadStatus(rec)
+                    MovieDownloadStatus(record: rec)
                 }
             }
             if details?.tagline?.isEmpty == false || descriptionText != nil { synopsis }
@@ -952,25 +952,6 @@ struct DetailView: View {
                 : await EpisodeLoader.load(itemID: item.id, type: item.type, season: s) { await ensureIMDB() }
             downloads.enqueueSeason(item: item, imdb: imdb, season: s, episodes: list, logo: logoURL)
         }
-    }
-
-    /// Movie only (episodes carry a badge instead).
-    private func downloadStatus(_ r: DownloadRecord) -> some View {
-        let size = ByteCountFormatter.string(fromByteCount: r.bytes, countStyle: .file)
-        let text: String, symbol: String
-        switch r.state {
-        case .done: text = "Downloaded · \(size)"; symbol = "arrow.down.circle.fill"
-        case .downloading: text = "Downloading \(Int(r.progress * 100))%"; symbol = "arrow.down.circle"
-        case .paused: text = r.progress > 0 ? "Paused \(Int(r.progress * 100))%" : "Paused"; symbol = "pause.circle"
-        case .queued: text = "Waiting to download"; symbol = "clock"
-        case .failed: text = r.error ?? "Download failed"; symbol = "exclamationmark.triangle.fill"
-        }
-        return HStack(spacing: 0) {
-            Label(text, systemImage: symbol)
-            if r.state == .downloading { DownloadSpeedText(id: r.id, prefix: " · ") }
-        }
-        .font(.archivo(.footnote, weight: .medium))
-        .foregroundStyle(r.state == .done ? theme.accent : Color.secondary)
     }
 
     // MARK: Trailers
@@ -1562,6 +1543,33 @@ struct DetailView: View {
             }
         }
         .padding(22)
+    }
+}
+
+/// The download line under a movie's buttons (episodes carry a badge instead). A view of its own, so a progress tick
+/// redraws this line and not the page.
+private struct MovieDownloadStatus: View {
+    @Environment(DownloadManager.self) private var downloads
+    @Environment(ThemeStore.self) private var theme
+    let record: DownloadRecord
+
+    var body: some View {
+        let r = downloads.current(record)
+        let size = ByteCountFormatter.string(fromByteCount: r.bytes, countStyle: .file)
+        let text: String, symbol: String
+        switch r.state {
+        case .done: text = "Downloaded · \(size)"; symbol = "arrow.down.circle.fill"
+        case .downloading: text = "Downloading \(Int(r.progress * 100))%"; symbol = "arrow.down.circle"
+        case .paused: text = r.progress > 0 ? "Paused \(Int(r.progress * 100))%" : "Paused"; symbol = "pause.circle"
+        case .queued: text = "Waiting to download"; symbol = "clock"
+        case .failed: text = r.error ?? "Download failed"; symbol = "exclamationmark.triangle.fill"
+        }
+        return HStack(spacing: 0) {
+            Label(text, systemImage: symbol)
+            if r.state == .downloading { DownloadSpeedText(id: r.id, prefix: " · ") }
+        }
+        .font(.archivo(.footnote, weight: .medium))
+        .foregroundStyle(r.state == .done ? theme.accent : Color.secondary)
     }
 }
 

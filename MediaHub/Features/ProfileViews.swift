@@ -195,7 +195,6 @@ struct ProfileSheet: View {
     @State private var showParty = false
     @State private var showSettings = false
     @State private var navConfig = NavConfig.shared
-    @Environment(DownloadManager.self) private var downloads
     @State private var detent: PresentationDetent = .medium
 
     private let columns = [GridItem(.adaptive(minimum: 96, maximum: 120), spacing: 16, alignment: .top)]
@@ -375,7 +374,7 @@ struct ProfileSheet: View {
                 Image(systemName: "arrow.down.circle.fill").font(.title2).foregroundStyle(theme.accent).frame(width: 44, height: 44)
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Downloads").font(.archivo(.headline))
-                    Text(downloads.records.isEmpty ? "Watch offline" : "\(downloads.records.count) saved · \(DownloadFiles.sizeString(downloads.usedBytes))")
+                    DownloadsSummaryText(empty: "Watch offline")
                         .font(.archivo(.caption)).foregroundStyle(.secondary)
                 }
                 Spacer()

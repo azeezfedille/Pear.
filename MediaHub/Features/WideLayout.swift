@@ -485,7 +485,7 @@ struct CatalogueRef: Identifiable {
 /// its grids and text each time, so a padded page is laid out once at the wider size and only slid (which costs
 /// nothing): folding lays out first and then slides, unfolding slides first and lays out at the end. Hidden tabs
 /// wait until they are shown. Pages that bleed under the sidebar keep following its width directly.
-private struct SidebarStackFrame: ViewModifier {
+struct SidebarStackFrame: ViewModifier {
     let width: CGFloat
     let bleeds: Bool
     let active: Bool
@@ -524,6 +524,8 @@ private struct SidebarStackFrame: ViewModifier {
         turn += 1
         let mine = turn
         let old = laid ?? new
+        // The sidebar appearing or going away altogether is not a fold: nothing to slide.
+        if old == 0 || new == 0 { settle(new); return }
         if new < old {
             var instant = Transaction()
             instant.disablesAnimations = true

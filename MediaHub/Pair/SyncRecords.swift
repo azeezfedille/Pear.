@@ -10,7 +10,6 @@ extension Date {
 }
 
 /// Keys of records in the snapshot: profile, kind and key, joined by U+0001, which no id contains.
-@MainActor
 enum RecordKey {
     static let sep = "\u{1}"
 
@@ -33,7 +32,6 @@ enum RecordKey {
     }
 }
 
-@MainActor
 enum Fingerprint {
     /// Sorted-key JSON of an object: equal objects give equal strings.
     static func json(_ object: [String: Any]) -> String {
@@ -47,7 +45,6 @@ enum Fingerprint {
     }
 }
 
-@MainActor
 enum SyncJSON {
     /// The JSON object a value encodes to, as the wire carries it.
     static func object<T: Encodable>(_ value: T) -> [String: Any] {
@@ -64,38 +61,37 @@ enum SyncJSON {
 }
 
 /// Reads and writes this device's synced data. The keys are the ones the stores use, so nothing about the storage changes.
-@MainActor
 enum LocalStore {
     static var defaultProfile: Profile { Profile(id: Profile.defaultID, name: "Me", colorHex: Theme.defaultHex) }
 
     /// The profile list as stored. Without one, the device has the default profile, as ProfileStore shows it.
-    static func profiles() -> (list: [Profile], complete: Bool) {
-        guard let data = UserDefaults.standard.data(forKey: ProfileKeys.list) else { return ([defaultProfile], true) }
+    static func profiles(_ defaults: DefaultsStage) -> (list: [Profile], complete: Bool) {
+        guard let data = defaults.data(ProfileKeys.list) else { return ([defaultProfile], true) }
         guard let list = try? JSONDecoder().decode([Profile].self, from: data) else { return ([], false) }
         return list.isEmpty ? ([defaultProfile], true) : (list, true)
     }
 
     /// A stored array of records. `complete` is false when the stored value could not be read.
-    static func read<T: Decodable>(_ key: String, _ type: T.Type) -> (items: [T], complete: Bool) {
-        guard let data = UserDefaults.standard.data(forKey: key) else { return ([], true) }
+    static func read<T: Decodable>(_ key: String, _ type: T.Type, _ defaults: DefaultsStage) -> (items: [T], complete: Bool) {
+        guard let data = defaults.data(key) else { return ([], true) }
         guard let items = try? JSONDecoder().decode([T].self, from: data) else { return ([], false) }
         return (items, true)
     }
 
-    static func write<T: Encodable>(_ key: String, _ items: [T]) {
+    static func write<T: Encodable>(_ key: String, _ items: [T], _ defaults: DefaultsStage) {
         guard let data = try? JSONEncoder().encode(items) else { return }
-        UserDefaults.standard.set(data, forKey: key)
+        defaults.set(data, forKey: key)
     }
 
-    static func history(_ profile: String) -> (live: [WatchHistory.Entry], archive: [WatchHistory.Entry], complete: Bool) {
-        let live = read(ProfileKeys.scoped("watch.history", profile), WatchHistory.Entry.self)
-        let archive = read(ProfileKeys.scoped("watch.archive", profile), WatchHistory.Entry.self)
+    static func history(_ profile: String, _ defaults: DefaultsStage) -> (live: [WatchHistory.Entry], archive: [WatchHistory.Entry], complete: Bool) {
+        let live = read(ProfileKeys.scoped("watch.history", profile), WatchHistory.Entry.self, defaults)
+        let archive = read(ProfileKeys.scoped("watch.archive", profile), WatchHistory.Entry.self, defaults)
         return (live.items, archive.items, live.complete && archive.complete)
     }
 
-    static func writeHistory(_ profile: String, _ lists: HistoryLists) {
-        write(ProfileKeys.scoped("watch.history", profile), lists.live)
-        write(ProfileKeys.scoped("watch.archive", profile), lists.archive)
+    static func writeHistory(_ profile: String, _ lists: HistoryLists, _ defaults: DefaultsStage) {
+        write(ProfileKeys.scoped("watch.history", profile), lists.live, defaults)
+        write(ProfileKeys.scoped("watch.archive", profile), lists.archive, defaults)
     }
 
     /// Live and archived entries as one list. A title in both counts once, from the live list.
@@ -109,8 +105,8 @@ enum LocalStore {
     }
 
     /// The profile list's records. The list is one global scope, keyed by profile id.
-    static func profileRecords() -> LocalSet {
-        let stored = profiles()
+    static func profileRecords(_ defaults: DefaultsStage) -> LocalSet {
+        let stored = profiles(defaults)
         var records: [String: LocalRecord] = [:]
         for profile in stored.list {
             let body = SyncJSON.object(profile)
@@ -121,8 +117,8 @@ enum LocalStore {
         return LocalSet(records: records, complete: stored.complete)
     }
 
-    static func historyRecords(_ profile: String) -> LocalSet {
-        let stored = history(profile)
+    static func historyRecords(_ profile: String, _ defaults: DefaultsStage) -> LocalSet {
+        let stored = history(profile, defaults)
         var records: [String: LocalRecord] = [:]
         for entry in liveFirst(stored.live, stored.archive) {
             let body = SyncJSON.object(entry)
@@ -134,8 +130,8 @@ enum LocalStore {
     }
 
     /// Progress for a title that has a saveable position. Nothing is synced before the length is known.
-    static func progressRecords(_ profile: String) -> LocalSet {
-        let stored = history(profile)
+    static func progressRecords(_ profile: String, _ defaults: DefaultsStage) -> LocalSet {
+        let stored = history(profile, defaults)
         var records: [String: LocalRecord] = [:]
         for entry in liveFirst(stored.live, stored.archive) {
             guard let progress = progress(of: entry) else { continue }
@@ -152,8 +148,8 @@ enum LocalStore {
         return ProgressData(position: entry.position, duration: entry.duration, season: entry.season, episode: entry.episode)
     }
 
-    static func libraryRecords(_ profile: String) -> LocalSet {
-        let stored = read(ProfileKeys.scoped("library.local", profile), LocalLibrary.Entry.self)
+    static func libraryRecords(_ profile: String, _ defaults: DefaultsStage) -> LocalSet {
+        let stored = read(ProfileKeys.scoped("library.local", profile), LocalLibrary.Entry.self, defaults)
         var records: [String: LocalRecord] = [:]
         for entry in stored.items {
             let body = SyncJSON.object(entry)
@@ -165,17 +161,17 @@ enum LocalStore {
     }
 
     /// One profile's watch log as stored, by day. `complete` is false when the stored value cannot be read.
-    static func watchLog(_ profile: String) -> (days: [String: [Int]], complete: Bool) {
-        guard let data = UserDefaults.standard.data(forKey: ProfileKeys.scoped("watch.log", profile)) else { return ([:], true) }
+    static func watchLog(_ profile: String, _ defaults: DefaultsStage) -> (days: [String: [Int]], complete: Bool) {
+        guard let data = defaults.data(ProfileKeys.scoped("watch.log", profile)) else { return ([:], true) }
         guard let days = try? JSONDecoder().decode([String: [Int]].self, from: data) else { return ([:], false) }
         return (days, true)
     }
 
     /// The watch log as records, one per month (`yyyy-MM`). Incomplete on purpose: a month missing here is not a delete,
     /// so no tombstone is ever sent for it (as in Kotlin).
-    static func watchLogRecords(_ profile: String) -> LocalSet {
+    static func watchLogRecords(_ profile: String, _ defaults: DefaultsStage) -> LocalSet {
         var byMonth: [String: [String: [Int]]] = [:]
-        for (day, hours) in watchLog(profile).days {
+        for (day, hours) in watchLog(profile, defaults).days {
             byMonth[String(day.prefix(7)), default: [:]][day] = hours
         }
         var records: [String: LocalRecord] = [:]
@@ -239,10 +235,10 @@ enum LocalStore {
     /// Whether the profile's library is synced over Pear.pair: the rule of Kotlin's `syncsLibraryOverPair`. A library the
     /// person kept on "This device" is left out, and a Pear.pair library is synced. Before any choice, or on Simkl, it is
     /// synced only while Simkl is not connected. Read from storage, because the profile may not be the loaded one.
-    static func syncsLibrary(profile: String, simklConnected: Bool) -> Bool {
+    static func syncsLibrary(profile: String, simklConnected: Bool, _ defaults: DefaultsStage) -> Bool {
         // The choice is read as text, so a value this build does not know never fails the whole read.
         struct Choice: Decodable { let choice: String? }
-        let stored = UserDefaults.standard.data(forKey: ProfileKeys.scoped("library.prefs", profile))
+        let stored = defaults.data(ProfileKeys.scoped("library.prefs", profile))
             .flatMap { try? JSONDecoder().decode(Choice.self, from: $0) }
         switch (stored?.choice) ?? "" {
         case "local": return false
@@ -253,7 +249,6 @@ enum LocalStore {
 }
 
 /// How pulled records merge into the local data (cloud/CLOUD_API.md §2.2, client rules).
-@MainActor
 enum Merge {
     static func later(_ a: (season: Int, episode: Int), than b: (season: Int, episode: Int)) -> Bool {
         a.season != b.season ? a.season > b.season : a.episode > b.episode
@@ -330,7 +325,6 @@ enum Merge {
 }
 
 /// The live and archive lists of one profile's history, kept the way WatchHistory keeps them.
-@MainActor
 struct HistoryLists {
     var live: [WatchHistory.Entry]
     var archive: [WatchHistory.Entry]

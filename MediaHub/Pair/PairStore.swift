@@ -18,7 +18,10 @@ final class PairStore {
 
     /// Nil when this device is not signed in.
     private(set) var credentials: PairCredentials?
-    @ObservationIgnored private var snapshotCache: [String: SyncedRecord]?
+    /// What the server last agreed with. Read and written by PairWorker.
+    @ObservationIgnored let snapshot = PairSnapshot()
+    /// Goes up at every sign-out, so a sync that was still running saves nothing afterwards.
+    @ObservationIgnored private(set) var epoch = 0
 
     init() {
         if let account = Keychain.get(Key.account), let device = Keychain.get(Key.device), let bearer = Keychain.get(Key.bearer) {
@@ -43,7 +46,8 @@ final class PairStore {
         UserDefaults.standard.removeObject(forKey: Key.cursor)
         UserDefaults.standard.removeObject(forKey: Key.lastSync)
         credentials = nil
-        writeSnapshot([:])
+        epoch += 1
+        snapshot.clear(epoch: epoch)
     }
 
     /// The server's serverTs of the last complete pull, in Unix ms. Zero means never pulled.
@@ -61,31 +65,5 @@ final class PairStore {
                 UserDefaults.standard.removeObject(forKey: Key.lastSync)
             }
         }
-    }
-
-    /// What the server last agreed with, by record key. Kept in a file: it can be large.
-    func readSnapshot() -> [String: SyncedRecord] {
-        if let snapshotCache { return snapshotCache }
-        let loaded = (try? Data(contentsOf: snapshotURL))
-            .flatMap { try? JSONDecoder().decode([String: SyncedRecord].self, from: $0) } ?? [:]
-        snapshotCache = loaded
-        return loaded
-    }
-
-    func writeSnapshot(_ value: [String: SyncedRecord]) {
-        snapshotCache = value
-        if value.isEmpty {
-            try? FileManager.default.removeItem(at: snapshotURL)
-            return
-        }
-        try? FileManager.default.createDirectory(at: snapshotURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-        if let data = try? JSONEncoder().encode(value) {
-            try? data.write(to: snapshotURL, options: .atomic)
-        }
-    }
-
-    private var snapshotURL: URL {
-        let folder = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-        return folder.appendingPathComponent("pear-pair-snapshot.json")
     }
 }

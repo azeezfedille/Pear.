@@ -8,7 +8,6 @@ import Foundation
 ///
 /// A record's `data` is `{"t": <type>, "v": <value>}`. The type codes: `s` text, `b` flag, `i` whole number, `d` number,
 /// `l` list of text, `j` JSON text (a `Data` value in UserDefaults). A value of another kind is not synced.
-@MainActor
 enum SyncedSettings {
     /// Account-wide keys. Their records use the profile id `SyncRules.accountScope`.
     static let accountKeys: Set<String> = [
@@ -51,12 +50,12 @@ enum SyncedSettings {
     /// The records this device holds for one scope: each shared key that has a value, keyed by its composite key.
     /// A key set only to the default add-on list is left out while the snapshot has no record for it, so a fresh device
     /// cannot overwrite the account's add-on list with the default. `hasSnapshotEntry` takes a composite key.
-    static func localRecords(profile: String, hasSnapshotEntry: (String) -> Bool) -> [String: LocalRecord] {
+    static func localRecords(profile: String, defaults: DefaultsStage, hasSnapshotEntry: (String) -> Bool) -> [String: LocalRecord] {
         var out: [String: LocalRecord] = [:]
         let keys = profile == SyncRules.accountScope ? accountKeys : profileKeys
         for key in keys {
             guard let local = defaultsKey(profile: profile, key: key),
-                  let value = UserDefaults.standard.object(forKey: local) else { continue }
+                  let value = defaults.object(local) else { continue }
             let composite = RecordKey.make(profile, .settings, key)
             if key == "addon.manifestURLs", (value as? [String]) == defaultAddonList, !hasSnapshotEntry(composite) {
                 continue

@@ -39,7 +39,7 @@ enum ProfileKeys {
 final class ProfileStore {
     private(set) var profiles: [Profile]
     private(set) var activeID: String
-    static let limit = 8
+    nonisolated static let limit = 8
 
     init() {
         var list = UserDefaults.standard.data(forKey: ProfileKeys.list)

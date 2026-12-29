@@ -11,6 +11,8 @@ enum SyncRules {
     static let pullLimit = 500
     static let pullOverlapMs: Double = 5_000
     static let debounceSeconds: Double = 5
+    /// Defaults writes this close together get one settings check.
+    static let settingsGroupSeconds: Double = 1
     static let minPushGapSeconds: Double = 15
     static let pullEverySeconds: Double = 600
     static let progressEveryMs: Double = 60_000
@@ -69,7 +71,7 @@ struct PairDevice: Identifiable, Equatable {
 }
 
 /// One record as the server sends it in a pull.
-struct RemoteChange {
+struct RemoteChange: @unchecked Sendable {
     let serverTs: Double
     let profileID: String
     let kind: SyncKind
@@ -97,7 +99,7 @@ struct PushResult {
 }
 
 /// One scope: a kind of record for one profile. `profile` is "" for the profile list, which is global.
-struct SyncScope: Hashable {
+struct SyncScope: Hashable, Sendable {
     let profile: String
     let kind: SyncKind
 }
@@ -121,7 +123,7 @@ struct LocalSet {
 }
 
 /// What the snapshot keeps for a record the server holds: the fingerprint it was agreed with, and the time it was pushed with.
-struct SyncedRecord: Codable, Equatable {
+struct SyncedRecord: Codable, Equatable, Sendable {
     let fingerprint: String
     let updatedAt: Double
 }

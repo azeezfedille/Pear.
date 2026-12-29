@@ -512,6 +512,18 @@ extension TMDBClient {
         return p.results.sorted { ($0.displayPriority ?? .max) < ($1.displayPriority ?? .max) }
     }
 
+    /// Released in the last six months and rated well by enough people.
+    func fresh(_ kind: String, rules: ContentRules) async -> [MetaPreview] {
+        let date = kind == "tv" ? "first_air_date" : "primary_release_date"
+        var q = ["include_adult": "false", "sort_by": "popularity.desc", "vote_average.gte": "7",
+                 "vote_count.gte": kind == "tv" ? "50" : "150",
+                 date + ".gte": String(Date.now.addingTimeInterval(-183 * 86400).ISO8601Format().prefix(10)),
+                 date + ".lte": String(Date.now.ISO8601Format().prefix(10))]
+        if let x = rules.excludedGenreQuery { q["without_genres"] = x }
+        guard let p: Page = try? await get("/discover/\(kind)", q) else { return [] }
+        return p.results.map { preview($0, kind: kind) }
+    }
+
     func browse(_ f: DiscoverFilter, page: Int, rules: ContentRules) async throws -> [MetaPreview] {
         let tv = f.kind == "tv"
         let date = tv ? "first_air_date" : "primary_release_date"

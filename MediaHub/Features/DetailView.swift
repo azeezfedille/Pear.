@@ -122,8 +122,16 @@ struct DetailView: View {
         // A ZStack (not a bare if/else) so the loading tasks below belong to one stable view and don't restart
         // when the layout flips between phone and sidebar.
         ZStack {
-            if wide { wideBody } else { phoneBody }
+            if wide { wideBody } else {
+                phoneBody.toolbar {
+                    ToolbarItem(placement: .primaryAction) {
+                        Button { showArtwork = true } label: { Image(systemName: "photo") }
+                            .tint(.white).accessibilityLabel("Change artwork")
+                    }
+                }
+            }
         }
+        .sheet(isPresented: $showArtwork) { ArtworkSheet(item: item) }
         .ignoresSafeArea(edges: .top)
         .toolbarTitleDisplayMode(.inline)
         .backShortcuts()
@@ -216,7 +224,15 @@ struct DetailView: View {
         GeometryReader { geo in
             let topInset: CGFloat = max(geo.safeAreaInsets.top, 24)
             CollapsingSplit(heroMaxWidth: 440, collapseDistance: 300, heroButtonLeadingExtra: 64) {
-                widePoster
+                widePoster.overlay(alignment: .topTrailing) {
+                    Button { showArtwork = true } label: {
+                        Image(systemName: "photo").font(.system(size: 16, weight: .bold)).foregroundStyle(.white)
+                            .frame(width: 38, height: 38).contentShape(Circle())
+                            .pearGlass(in: .circle, interactive: true)
+                    }
+                    .buttonStyle(.plain).accessibilityLabel("Change artwork")
+                    .padding(.top, topInset + 16).padding(.trailing, 16)
+                }
             } pane: { ctx in
                 PaneScroll(ctx: ctx) {
                     VStack(alignment: .leading, spacing: 28) {
@@ -422,11 +438,6 @@ struct DetailView: View {
             .contextMenu { downloadMenu(season: isSeries ? season : nil, episode: isSeries ? episode : nil) }
             listButton
             watchedButton
-            Button { showArtwork = true } label: {
-                Image(systemName: "photo").font(.system(size: 17, weight: .semibold)).frame(width: 34, height: 34)
-            }
-            .accessibilityLabel("Change artwork")
-            .sheet(isPresented: $showArtwork) { ArtworkSheet(item: item) }
         }
     }
 

@@ -254,6 +254,8 @@ extension EnvironmentValues {
 }
 
 private struct SidebarBleedModifier: ViewModifier {
+    /// False when only the page's background goes under the sidebar and its content stays beside it.
+    var extendsPage = true
     @Environment(\.sidebarBleeds) private var sidebarBleeds
     @Environment(\.shellStackKey) private var stackKey
     @Environment(ShellNav.self) private var shellNav
@@ -263,7 +265,7 @@ private struct SidebarBleedModifier: ViewModifier {
     /// would change the page's identity and throw its state away. The page reports whether or not it may bleed yet,
     /// so the shell can give its stack the room (and the page the sidebar inset) on the next pass.
     func body(content: Content) -> some View {
-        let edges: Edge.Set = sidebarBleeds ? Edge.Set.leading : Edge.Set()
+        let edges: Edge.Set = sidebarBleeds && extendsPage ? Edge.Set.leading : Edge.Set()
         return content
             .ignoresSafeArea(.container, edges: edges)
             .onAppear { shellNav.setBleeding(stackKey, token, true) }
@@ -273,7 +275,7 @@ private struct SidebarBleedModifier: ViewModifier {
 
 extension View {
     /// Let this page draw under the sidebar, when the shell allows it.
-    func sidebarBleed() -> some View { modifier(SidebarBleedModifier()) }
+    func sidebarBleed(extendsPage: Bool = true) -> some View { modifier(SidebarBleedModifier(extendsPage: extendsPage)) }
 
     /// Command-[ and Escape go back, like the desktop app. Applied to pages that sit inside a navigation stack.
     func backShortcuts() -> some View { modifier(BackShortcuts()) }

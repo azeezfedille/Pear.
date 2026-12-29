@@ -162,6 +162,8 @@ struct DiscoverPeek: View {
     let item: MetaPreview
     let onOpen: () -> Void
     @Environment(\.openURL) private var openURL
+    @Environment(ThemeStore.self) private var theme
+    @Environment(LocalLibrary.self) private var library
     @State private var details: TMDBClient.Details?
     @State private var scores: [MDBListClient.Rating] = []
     @State private var reviews: [TMDBClient.Review] = []
@@ -177,39 +179,96 @@ struct DiscoverPeek: View {
     var body: some View {
         let critics = average(["Rotten Tomatoes": 1, "Metacritic": 1])
         let audience = average(["IMDb": 10, "RT Audience": 1, "Letterboxd": 20, "Trakt": 1])
+        let saved = library.entry(for: item.id) != nil
+        let quotes = reviews.map { (review: $0, text: $0.content.replacingOccurrences(of: "https?://\\S+", with: "", options: .regularExpression)) }
+            .filter { $0.text.count > 80 }
         ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
+            VStack(spacing: 18) {
                 DiscoverArt(url: ArtworkRotation.shared.url(for: item, role: .backdrop))
-                Text(item.name).font(.archivo(.title, weight: .bold))
-                if let t = details?.tagline, !t.isEmpty { Text(t).italic().foregroundStyle(.secondary) }
-                Text(facts).font(.archivo(.footnote)).foregroundStyle(.secondary)
-                HStack {
-                    Button(action: onOpen) { Label("Watch", systemImage: "play.fill").frame(maxWidth: .infinity) }.buttonStyle(.borderedProminent)
-                    if let trailer { Button("Trailer") { openURL(trailer) }.buttonStyle(.bordered) }
-                }
-                Text(details?.overview ?? item.description ?? "").lineLimit(expanded.contains("overview") ? nil : 3)
+                    .mask(LinearGradient(stops: [.init(color: .black, location: 0.55), .init(color: .clear, location: 1)], startPoint: .top, endPoint: .bottom))
+                VStack(spacing: 18) {
+                    VStack(spacing: 6) {
+                        Text(item.name).font(.archivo(.largeTitle, weight: .heavy))
+                        Text([item.releaseInfo, details?.minutes.map { "\($0) min" }, details?.genres?.first?.name].compactMap { $0 }.joined(separator: " · "))
+                            .font(.archivo(.subheadline, weight: .semibold)).foregroundStyle(.secondary)
+                    }
+                    HStack(spacing: 10) {
+                        Button(action: onOpen) { Label("Watch", systemImage: "play.fill").frame(maxWidth: .infinity).foregroundStyle(theme.onAccent) }
+                            .pearGlassButton(prominent: true)
+                        if let trailer {
+                            Button { openURL(trailer) } label: { Image(systemName: "film").frame(width: 24, height: 24) }
+                                .pearGlassButton().accessibilityLabel("Trailer")
+                        }
+                        Button {
+                            if saved { TitleActions.removeFromList(item, library: library) }
+                            else { library.set(item, status: .planToWatch) }
+                        } label: { Image(systemName: saved ? "bookmark.fill" : "bookmark").frame(width: 24, height: 24) }
+                        .pearGlassButton().accessibilityLabel(saved ? "Remove from Library" : "Add to Library")
+                    }
+                    .buttonBorderShape(.capsule).controlSize(.large).font(.archivo(.headline))
+
+                    if !scores.isEmpty {
+                        VStack(alignment: .leading, spacing: 16) {
+                            if let c = critics, let a = audience {
+                                Text(abs(c - a) < 10 ? "Critics and viewers agree." : c > a ? "Critics like it more than viewers do." : "Viewers like it more than critics do.")
+                                    .font(.archivo(.headline, weight: .heavy))
+                            }
+                            HStack(spacing: 20) {
+                                if let critics { score("Critics", critics) }
+                                if let audience { score("Audience", audience) }
+                            }
+                            ScrollView(.horizontal) {
+                                HStack(spacing: 16) {
+                                    ForEach(scores, id: \.label) { RatingBadge(rating: $0, flat: true) }
+                                }
+                                .pointerDragScroll()
+                            }
+                            .scrollIndicators(.hidden)
+                        }
+                        .multilineTextAlignment(.leading)
+                        .padding(18).frame(maxWidth: .infinity, alignment: .leading)
+                        .pearGlass(in: RoundedRectangle(cornerRadius: 26, style: .continuous))
+                    }
+
+                    VStack(alignment: .leading, spacing: 8) {
+                        if let t = details?.tagline, !t.isEmpty { Text(t).font(.archivo(.headline)).italic() }
+                        Text(details?.overview ?? item.description ?? "").font(.archivo(.subheadline)).foregroundStyle(.secondary)
+                            .lineLimit(expanded.contains("overview") ? nil : 3)
+                        if let cast = details?.credits?.cast, !cast.isEmpty {
+                            Text("With " + cast.prefix(3).map(\.name).joined(separator: ", ")).font(.archivo(.caption, weight: .semibold))
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
                     .onTapGesture { if expanded.remove("overview") == nil { expanded.insert("overview") } }
-                if critics != nil || audience != nil {
-                    Text("The verdict").font(.archivo(.headline))
-                    if let critics { meter("Critics", critics) }
-                    if let audience { meter("Audience", audience) }
-                    if let c = critics, let a = audience {
-                        Text(abs(c - a) < 10 ? "Critics and viewers agree." : c > a ? "Critics like it more than viewers do." : "A crowd favourite that critics rate lower.")
-                            .font(.archivo(.footnote, weight: .semibold))
-                    }
-                    Text(scores.map { "\($0.label) \($0.text)" }.joined(separator: " · ")).font(.archivo(.caption)).foregroundStyle(.secondary)
                 }
-                if !reviews.isEmpty { DisclosureGroup("What viewers wrote") { ForEach(reviews) { r in
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text(r.author + (r.authorDetails?.rating.map { " · ★ \(Int($0))/10" } ?? "")).font(.archivo(.footnote, weight: .bold))
-                        Text(r.content).font(.archivo(.footnote)).lineLimit(expanded.contains(r.id) ? nil : 4)
+                .multilineTextAlignment(.center).padding(.horizontal, 20)
+
+                if !quotes.isEmpty {
+                    ScrollView(.horizontal) {
+                        LazyHStack(alignment: .top, spacing: 12) {
+                            ForEach(quotes, id: \.review.id) { q in
+                                VStack(alignment: .leading, spacing: 10) {
+                                    Text(q.text.trimmingCharacters(in: .whitespacesAndNewlines))
+                                        .font(.archivo(.subheadline)).lineLimit(expanded.contains(q.review.id) ? nil : 5, reservesSpace: true)
+                                    Text(q.review.author + (q.review.authorDetails?.rating.map { " · ★ \(Int($0))/10" } ?? ""))
+                                        .font(.archivo(.caption, weight: .bold)).foregroundStyle(theme.accent)
+                                }
+                                .padding(16).containerRelativeFrame(.horizontal) { w, _ in min(w * 0.82, 380) }
+                                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+                                .onTapGesture { if expanded.remove(q.review.id) == nil { expanded.insert(q.review.id) } }
+                            }
+                        }
+                        .scrollTargetLayout().pointerDragScroll()
                     }
-                    .padding(12).frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Color.secondary.opacity(0.14), in: RoundedRectangle(cornerRadius: 14))
-                    .onTapGesture { if expanded.remove(r.id) == nil { expanded.insert(r.id) } }
-                } } }
+                    .contentMargins(.horizontal, 20, for: .scrollContent)
+                    .scrollTargetBehavior(.viewAligned).scrollIndicators(.hidden)
+                }
             }
-            .padding(20)
+            .padding(.bottom, 24)
+        }
+        .background {
+            Color.clear.overlay { DiscoverPoster(url: ArtworkRotation.shared.url(for: item, role: .poster)).scaleEffect(3).blur(radius: 70).opacity(0.35) }
+                .clipped().ignoresSafeArea()
         }
         .presentationDetents([.large])
         .presentationDragIndicator(.visible)
@@ -225,13 +284,18 @@ struct DiscoverPeek: View {
         }
     }
 
-    private var facts: String {
-        var p = [item.releaseInfo, details?.minutes.map { "\($0) min" }, details?.genres?.map(\.name).joined(separator: ", ")].compactMap { $0 }
-        if let cast = details?.credits?.cast, !cast.isEmpty { p.append("With " + cast.prefix(3).map(\.name).joined(separator: ", ")) }
-        return p.joined(separator: " · ")
-    }
-
-    private func meter(_ title: String, _ value: Int) -> some View {
-        ProgressView(value: Double(min(value, 100)), total: 100) { Text("\(title) \(value)%").font(.archivo(.caption, weight: .bold)) }
+    private func score(_ title: String, _ value: Int) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text("\(value)%").font(.archivo(.largeTitle, weight: .heavy)).monospacedDigit()
+            Text(title).font(.archivo(.caption, weight: .semibold)).foregroundStyle(.secondary)
+            Capsule().fill(Color.secondary.opacity(0.2)).frame(height: 5)
+                .overlay {
+                    GeometryReader { g in
+                        Capsule().fill(theme.accent).frame(width: g.size.width * CGFloat(min(value, 100)) / 100)
+                    }
+                }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .combine)
     }
 }

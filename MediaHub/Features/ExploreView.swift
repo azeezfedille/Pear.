@@ -30,7 +30,6 @@ struct ExploreView: View {
     @State private var editing = false
     @State private var peek: MetaPreview?
     @State private var pending: MetaPreview?
-    @State private var opened: MetaPreview?
 
     private var visible: [MetaPreview] {
         hideWatched ? items.filter { history.entry(for: $0.id)?.isTitleWatched != true } : items
@@ -52,7 +51,6 @@ struct ExploreView: View {
             .navigationTitle("Discover")
             .profileToolbar()
             .shellDestinations()
-            .navigationDestination(item: $opened) { DetailView(item: $0) }
         }
         .sheet(isPresented: $editing) {
             DiscoverFilterSheet(filter: $filter, genres: genres.filter { !contentPrefs.rules.hidesGenre($0.id) }) { name in
@@ -60,7 +58,11 @@ struct ExploreView: View {
                 savedRaw = (try? JSONEncoder().encode(list)) ?? savedRaw
             }
         }
-        .sheet(item: $peek, onDismiss: { opened = pending; pending = nil }) { item in
+        // Push onto the stack's own path: a page shown outside it is lost as soon as a link inside it pushes.
+        .sheet(item: $peek, onDismiss: {
+            if let item = pending { shellNav.paths[.explore, default: NavigationPath()].append(item) }
+            pending = nil
+        }) { item in
             DiscoverPeek(item: item) { pending = item; peek = nil }
         }
         .task(id: filter.kind) { genres = await TMDBClient.shared.genres(filter.kind) }
@@ -87,18 +89,31 @@ struct ExploreView: View {
         let ambient = hero.first { $0.item.id == focus }?.item ?? hero.first?.item
         return ScrollView {
             LazyVStack(alignment: .leading, spacing: 20) {
-                HStack {
+                HStack(spacing: 12) {
                     Picker("Type", selection: Binding(get: { filter.kind }, set: { filter = DiscoverFilter(kind: $0) })) {
                         Text("Movies").tag("movie"); Text("Shows").tag("tv")
                     }
                     .pickerStyle(.segmented).frame(maxWidth: 220)
-                    Spacer()
+                    Spacer(minLength: 0)
                     Button { editing = true } label: {
-                        Image(systemName: untouched ? "slider.horizontal.3" : "slider.horizontal.below.square.filled.and.square")
+                        Label("Filters", systemImage: "line.3.horizontal.decrease")
+                            .font(.archivo(.subheadline, weight: .bold))
+                            .padding(.horizontal, 16).padding(.vertical, 9)
+                            .foregroundStyle(untouched ? theme.accent : theme.onAccent)
+                            .background(untouched ? theme.accent.opacity(0.16) : theme.accent, in: Capsule())
                     }
-                    .buttonStyle(.glass).accessibilityLabel("Filters")
+                    .buttonStyle(PressableStyle())
                 }
                 .padding(.horizontal, 16)
+
+                VStack(alignment: .leading, spacing: 8) {
+                    phrase("I have", $filter.maxMinutes, [(0, "all night"), (30, "half an hour"), (60, "an hour"),
+                        (90, "90 minutes"), (120, "two hours"), (150, "2½ hours")])
+                    phrase("for something from", $filter.decade, [(0, "any year")]
+                        + stride(from: 2020, through: 1950, by: -10).map { ($0, "the \(String($0))s") })
+                    phrase("rated", $filter.minRating, [(0, "anything")] + [5, 6, 7, 8].map { ($0, "\($0) or higher") })
+                }
+                .font(.archivo(.title2, weight: .bold)).padding(.horizontal, 16)
 
                 ScrollView(.horizontal) {
                     HStack(spacing: 8) {
@@ -119,22 +134,26 @@ struct ExploreView: View {
                 }
                 .scrollIndicators(.hidden).reportsRowDrag(id: "explore-genres")
 
-                ScrollView(.horizontal) {
-                    LazyHStack(spacing: 14) {
-                        ForEach(hero, id: \.item.id) { card($0.item, why: $0.why) }
+                if !hero.isEmpty {
+                    Text("Tonight’s picks").font(.archivo(.title3, weight: .bold)).padding(.horizontal, 16)
+                    ScrollView(.horizontal) {
+                        LazyHStack(alignment: .top, spacing: 12) {
+                            ForEach(hero, id: \.item.id) { card($0.item, why: $0.why) }
+                        }
+                        .scrollTargetLayout().pointerDragScroll()
                     }
-                    .scrollTargetLayout().pointerDragScroll()
+                    .contentMargins(.horizontal, 16, for: .scrollContent)
+                    .scrollTargetBehavior(.viewAligned).scrollPosition(id: $focus)
+                    .scrollIndicators(.hidden).reportsRowDrag(id: "explore-hero")
                 }
-                .contentMargins(.horizontal, 16, for: .scrollContent)
-                .scrollTargetBehavior(.viewAligned).scrollPosition(id: $focus)
-                .scrollIndicators(.hidden).reportsRowDrag(id: "explore-hero")
 
-                grid(Array(rest.prefix(9)))
+                if !rest.isEmpty { Text("More to explore").font(.archivo(.title3, weight: .bold)).padding(.horizontal, 16) }
+                rows(Array(rest.prefix(6)))
                 if untouched {
                     let type = filter.kind == "tv" ? "series" : "movie"
                     ForEach(Array(themes.compactMap { $0.filtered(type: type) }.prefix(ThemeCatalog.exploreRows))) { ThemeCarousel(row: $0) }
                 }
-                grid(Array(rest.dropFirst(9)))
+                rows(Array(rest.dropFirst(6)))
 
                 Color.clear.frame(height: 1).task(id: page) { if page > 0 { await loadMore() } }
                 if loading { ProgressView().frame(maxWidth: .infinity).padding(24) }
@@ -144,41 +163,69 @@ struct ExploreView: View {
                 }
             }
             .padding(.vertical, 8)
+            .clipped()
         }
         .background {
             Color.clear.overlay { if let ambient { DiscoverPoster(url: ArtworkRotation.shared.url(for: ambient, role: .poster)).scaleEffect(3).blur(radius: 70).opacity(0.35) } }
                 .clipped().ignoresSafeArea().animation(.easeInOut(duration: 0.5), value: ambient?.id)
         }
+        .sidebarBleed(extendsPage: false)
         .collapsesSidebarOnScroll()
         .refreshable { items = []; page = 0; done = false; await loadMore(); await suggest() }
     }
 
-    private func card(_ item: MetaPreview, why: String) -> some View {
-        Button { peek = item } label: {
-            DiscoverPoster(url: ArtworkRotation.shared.url(for: item, role: .poster), pixel: 900)
-                .overlay(alignment: .bottomLeading) {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(item.name).font(.archivo(.title2, weight: .heavy)).lineLimit(2)
-                        Text([item.rating.map { String(format: "★ %.1f", $0) }, item.releaseInfo].compactMap { $0 }.joined(separator: "   "))
-                            .font(.archivo(.footnote, weight: .semibold))
-                        if !why.isEmpty { Text(why).font(.archivo(.caption)).opacity(0.8).lineLimit(1) }
-                    }
-                    .foregroundStyle(.white).multilineTextAlignment(.leading)
-                    .padding(16).padding(.top, 60).frame(maxWidth: .infinity, alignment: .leading)
-                    .background(LinearGradient(colors: [.clear, .black.opacity(0.9)], startPoint: .top, endPoint: .bottom))
+    private func phrase(_ lead: String, _ value: Binding<Int>, _ options: [(Int, String)]) -> some View {
+        HStack(spacing: 8) {
+            Text(lead).foregroundStyle(.secondary)
+            Menu {
+                Picker(lead, selection: value) { ForEach(options, id: \.0) { Text($0.1).tag($0.0) } }
+            } label: {
+                HStack(spacing: 5) {
+                    Text(options.first { $0.0 == value.wrappedValue }?.1 ?? "")
+                    Image(systemName: "chevron.up.chevron.down").font(.caption2.weight(.bold)).opacity(0.7)
                 }
-                .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
-        }
-        .buttonStyle(PressableStyle()).posterContextMenu(item)
-        .overlay(alignment: .topTrailing) {
-            VStack(spacing: 8) {
-                saveButton(item)
-                Button { withAnimation { dismissed += item.id + "," } } label: { Image(systemName: "hand.thumbsdown").frame(width: 24, height: 24) }
-                    .accessibilityLabel("Not interested")
+                .foregroundStyle(theme.accent).padding(.horizontal, 11).padding(.vertical, 3)
+                .background(theme.accent.opacity(0.14), in: Capsule())
             }
-            .buttonStyle(.glass).padding(10)
         }
-        .containerRelativeFrame(.horizontal) { w, _ in min(w * 0.76, 320) }
+        .lineLimit(1).minimumScaleFactor(0.7)
+    }
+
+    private func caption(_ item: MetaPreview) -> String {
+        let names = genres.filter { item.genreIDs?.contains($0.id) == true }.prefix(2).map(\.name)
+        return ([item.releaseInfo].compactMap { $0 } + names).joined(separator: " · ")
+    }
+
+    private func card(_ item: MetaPreview, why: String) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Button { peek = item } label: {
+                VStack(alignment: .leading, spacing: 6) {
+                    DiscoverArt(url: ArtworkRotation.shared.url(for: item, role: .backdrop))
+                        .overlay(alignment: .topLeading) {
+                            if !why.isEmpty {
+                                Text(why).font(.archivo(.caption2, weight: .bold)).lineLimit(1)
+                                    .padding(.horizontal, 10).padding(.vertical, 5)
+                                    .background(.ultraThinMaterial, in: Capsule()).padding(8)
+                            }
+                        }
+                    Text(item.name).font(.archivo(.title3, weight: .heavy)).lineLimit(1).padding(.top, 4)
+                    Text([item.rating.map { String(format: "★ %.1f", $0) }, caption(item)].compactMap { $0 }.joined(separator: " · "))
+                        .font(.archivo(.caption, weight: .semibold)).foregroundStyle(theme.accent).lineLimit(1)
+                    Text(item.description ?? "").font(.archivo(.footnote)).foregroundStyle(.secondary).lineLimit(2, reservesSpace: true)
+                }
+                .multilineTextAlignment(.leading).contentShape(Rectangle())
+            }
+            .buttonStyle(PressableStyle()).posterContextMenu(item)
+            HStack(spacing: 8) {
+                Button { peek = item } label: { Text("See it").frame(maxWidth: .infinity) }.buttonStyle(.borderedProminent)
+                Button { withAnimation { dismissed += item.id + "," } } label: { Text("Not this one").frame(maxWidth: .infinity) }.buttonStyle(.bordered)
+                saveButton(item).buttonStyle(.bordered)
+            }
+            .buttonBorderShape(.capsule).font(.archivo(.subheadline, weight: .semibold))
+        }
+        .padding(12)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 26, style: .continuous))
+        .containerRelativeFrame(.horizontal) { w, _ in min(w * 0.9, 420) }
     }
 
     private func saveButton(_ item: MetaPreview) -> some View {
@@ -186,15 +233,35 @@ struct ExploreView: View {
         return Button {
             if inList { TitleActions.removeFromList(item, library: library) }
             else { library.set(item, status: .planToWatch) }
-        } label: { Image(systemName: inList ? "bookmark.fill" : "bookmark").frame(width: 24, height: 24) }
+        } label: { Image(systemName: inList ? "bookmark.fill" : "bookmark").frame(width: 24, height: 24).contentShape(Rectangle()) }
         .accessibilityLabel(inList ? "Remove from Library" : "Add to Library")
     }
 
-    private func grid(_ list: [MetaPreview]) -> some View {
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: 100, maximum: 180), spacing: 10)], spacing: 10) {
+    private func rows(_ list: [MetaPreview]) -> some View {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 320), spacing: 12)], spacing: 12) {
             ForEach(list) { item in
-                Button { peek = item } label: { DiscoverPoster(url: ArtworkRotation.shared.url(for: item, role: .poster)) }
-                    .buttonStyle(PressableStyle()).posterContextMenu(item).accessibilityLabel(item.name)
+                let tilt: Double = item.id.unicodeScalars.reduce(0) { $0 + Int($1.value) } % 2 == 0 ? 1 : -1
+                HStack(spacing: 8) {
+                    Button { peek = item } label: {
+                        HStack(spacing: 16) {
+                            DiscoverPoster(url: ArtworkRotation.shared.url(for: item, role: .poster))
+                                .frame(width: 84)
+                                .rotationEffect(.degrees(tilt * 2.5))
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(item.name).font(.archivo(.headline, weight: .heavy)).lineLimit(2)
+                                Text([item.rating.flatMap { $0 > 0 ? String(format: "★ %.1f", $0) : nil }, caption(item)].compactMap { $0 }.joined(separator: " · "))
+                                    .font(.archivo(.caption, weight: .semibold)).foregroundStyle(theme.accent).lineLimit(1)
+                                Text(item.description ?? "").font(.archivo(.footnote)).foregroundStyle(.secondary).lineLimit(2)
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        .multilineTextAlignment(.leading).contentShape(Rectangle())
+                    }
+                    .buttonStyle(PressableStyle()).posterContextMenu(item)
+                    saveButton(item).buttonStyle(.plain).foregroundStyle(theme.accent)
+                }
+                .padding(12)
+                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
             }
         }
         .padding(.horizontal, 16)
@@ -210,7 +277,7 @@ struct ExploreView: View {
         .buttonStyle(PressableStyle())
     }
 
-    /// Recommendations pooled from recent watches and saves. Titles that several of them point to rank first.
+    /// New well-rated releases, alternating with recommendations from recent watches and saves.
     private func suggest() async {
         forYou = []
         let type = filter.kind == "tv" ? "series" : "movie"
@@ -220,17 +287,23 @@ struct ExploreView: View {
         var score: [String: Double] = [:], found: [String: (item: MetaPreview, why: String)] = [:]
         for (n, seed) in seeds.prefix(10).enumerated() {
             let recs = (try? await TMDBClient.shared.recommendations(for: seed.id, type: seed.type)) ?? []
-            for (rank, r) in recs.enumerated() {
-                score[r.id, default: 0] += (1 - Double(n) * 0.06) / (1 + Double(rank) * 0.15) * ((r.rating ?? 5) / 10)
+            for (rank, r) in recs.enumerated() where (r.rating ?? 0) >= 7 {
+                score[r.id, default: 0] += (1 - Double(n) * 0.06) / (1 + Double(rank) * 0.15) * ((r.rating ?? 0) / 10)
                 if found[r.id] == nil { found[r.id] = (r, "Because of \(seed.name)") }
             }
         }
-        let fresh = found.values.map(\.item).filter {
-            !known.contains($0.id) && history.entry(for: $0.id) == nil && library.entry(for: $0.id) == nil
-        }
-        let allowed = await TitleClassifier.shared.filter(fresh, rules: contentPrefs.rules)
+        let new = await TMDBClient.shared.fresh(filter.kind, rules: contentPrefs.rules)
+        let unseen = { (i: MetaPreview) in !known.contains(i.id) && history.entry(for: i.id) == nil && library.entry(for: i.id) == nil }
+        let mine = await TitleClassifier.shared.filter(found.values.map(\.item).filter(unseen), rules: contentPrefs.rules)
+            .sorted { score[$0.id, default: 0] > score[$1.id, default: 0] }.prefix(8).compactMap { found[$0.id] }
+        let latest = await TitleClassifier.shared.filter(new.filter(unseen), rules: contentPrefs.rules)
+            .prefix(8).map { (item: $0, why: "New and highly rated") }
         guard !Task.isCancelled else { return }
-        forYou = allowed.sorted { score[$0.id, default: 0] > score[$1.id, default: 0] }.prefix(12).compactMap { found[$0.id] }
+        var mixed: [(item: MetaPreview, why: String)] = [], used = Set<String>()
+        for i in 0..<8 {
+            for list in [latest, mine] where i < list.count && used.insert(list[i].item.id).inserted { mixed.append(list[i]) }
+        }
+        forYou = mixed
     }
 
     private func loadMore() async {

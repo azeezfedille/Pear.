@@ -87,57 +87,23 @@ struct ExploreView: View {
         let personal = untouched ? forYou.filter { !skip.contains($0.item.id) } : []
         let hero = personal.isEmpty ? shown.prefix(8).map { (item: $0, why: "") } : personal
         let heroIDs = Set(hero.map(\.item.id))
-        let sections = untouched ? shelves.map { (title: $0.title, items: $0.items.filter { !skip.contains($0.id) && !heroIDs.contains($0.id) }) }
-            .filter { !$0.items.isEmpty } : []
+        var sections: [(title: String, items: [MetaPreview])] = []
+        if untouched {
+            for shelf in shelves {
+                let items = shelf.items.filter { !skip.contains($0.id) && !heroIDs.contains($0.id) }
+                if !items.isEmpty { sections.append((title: shelf.title, items: items)) }
+            }
+        }
         let shelved = Set(sections.flatMap { $0.items.map(\.id) })
         let rest = shown.filter { !heroIDs.contains($0.id) && !shelved.contains($0.id) }
         let ambient = hero.first { $0.item.id == focus }?.item ?? hero.first?.item
         return ScrollView {
             LazyVStack(alignment: .leading, spacing: 20) {
-                HStack(spacing: 12) {
-                    Picker("Type", selection: Binding(get: { filter.kind }, set: { filter = DiscoverFilter(kind: $0) })) {
-                        Text("Movies").tag("movie"); Text("Shows").tag("tv")
-                    }
-                    .pickerStyle(.segmented).frame(maxWidth: 220)
-                    Spacer(minLength: 0)
-                    Button { editing = true } label: {
-                        Label("Filters", systemImage: "line.3.horizontal.decrease")
-                            .font(.archivo(.subheadline, weight: .bold))
-                            .padding(.horizontal, 16).padding(.vertical, 9)
-                            .foregroundStyle(untouched ? theme.accent : theme.onAccent)
-                            .background(untouched ? theme.accent.opacity(0.16) : theme.accent, in: Capsule())
-                    }
-                    .buttonStyle(PressableStyle())
-                }
-                .padding(.horizontal, 16)
+                topBar
 
-                VStack(alignment: .leading, spacing: 8) {
-                    phrase("I have", $filter.maxMinutes, [(0, "all night"), (30, "half an hour"), (60, "an hour"),
-                        (90, "90 minutes"), (120, "two hours"), (150, "2½ hours")])
-                    phrase("for something from", $filter.decade, [(0, "any year")]
-                        + stride(from: 2020, through: 1950, by: -10).map { ($0, "the \(String($0))s") })
-                    phrase("rated", $filter.minRating, [(0, "anything")] + [5, 6, 7, 8].map { ($0, "\($0) or higher") })
-                }
-                .font(.archivo(.title2, weight: .bold)).padding(.horizontal, 16)
+                sentence
 
-                ScrollView(.horizontal) {
-                    HStack(spacing: 8) {
-                        if !untouched { chip("Clear", on: false) { filter = DiscoverFilter(kind: filter.kind) } }
-                        chip("Hidden gems", on: filter.gems == true) { filter.gems = filter.gems == true ? nil : true }
-                        ForEach(saved, id: \.name) { s in
-                            chip(s.name, on: filter == s.filter) { filter = s.filter }
-                                .contextMenu { Button("Delete", role: .destructive) {
-                                    savedRaw = (try? JSONEncoder().encode(saved.filter { $0.name != s.name })) ?? savedRaw
-                                } }
-                        }
-                        ForEach(Self.moods, id: \.0) { mood in
-                            let ids = filter.kind == "tv" ? mood.2 : mood.1
-                            chip(mood.0, on: filter.genres == ids) { filter.genres = filter.genres == ids ? [] : ids }
-                        }
-                    }
-                    .padding(.horizontal, 16).pointerDragScroll()
-                }
-                .scrollIndicators(.hidden).reportsRowDrag(id: "explore-genres")
+                chips
 
                 if !hero.isEmpty {
                     Text("Tonight’s picks").font(.archivo(.title3, weight: .bold)).padding(.horizontal, 16)
@@ -178,6 +144,57 @@ struct ExploreView: View {
         .sidebarBleed(extendsPage: false)
         .collapsesSidebarOnScroll()
         .refreshable { items = []; page = 0; done = false; await loadMore(); suggestedKey = ""; await suggest() }
+    }
+
+    private var topBar: some View {
+        HStack(spacing: 12) {
+            Picker("Type", selection: Binding(get: { filter.kind }, set: { filter = DiscoverFilter(kind: $0) })) {
+                Text("Movies").tag("movie"); Text("Shows").tag("tv")
+            }
+            .pickerStyle(.segmented).frame(maxWidth: 220)
+            Spacer(minLength: 0)
+            Button { editing = true } label: {
+                Label("Filters", systemImage: "line.3.horizontal.decrease")
+                    .font(.archivo(.subheadline, weight: .bold))
+                    .padding(.horizontal, 16).padding(.vertical, 9)
+                    .foregroundStyle(untouched ? theme.accent : theme.onAccent)
+                    .background(untouched ? theme.accent.opacity(0.16) : theme.accent, in: Capsule())
+            }
+            .buttonStyle(PressableStyle())
+        }
+        .padding(.horizontal, 16)
+    }
+
+    private var sentence: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            phrase("I have", $filter.maxMinutes, [(0, "all night"), (30, "half an hour"), (60, "an hour"),
+                (90, "90 minutes"), (120, "two hours"), (150, "2½ hours")])
+            phrase("for something from", $filter.decade, [(0, "any year")]
+                + stride(from: 2020, through: 1950, by: -10).map { ($0, "the \(String($0))s") })
+            phrase("rated", $filter.minRating, [(0, "anything")] + [5, 6, 7, 8].map { ($0, "\($0) or higher") })
+        }
+        .font(.archivo(.title2, weight: .bold)).padding(.horizontal, 16)
+    }
+
+    private var chips: some View {
+        ScrollView(.horizontal) {
+            HStack(spacing: 8) {
+                if !untouched { chip("Clear", on: false) { filter = DiscoverFilter(kind: filter.kind) } }
+                chip("Hidden gems", on: filter.gems == true) { filter.gems = filter.gems == true ? nil : true }
+                ForEach(saved, id: \.name) { s in
+                    chip(s.name, on: filter == s.filter) { filter = s.filter }
+                        .contextMenu { Button("Delete", role: .destructive) {
+                            savedRaw = (try? JSONEncoder().encode(saved.filter { $0.name != s.name })) ?? savedRaw
+                        } }
+                }
+                ForEach(Self.moods, id: \.0) { mood in
+                    let ids = filter.kind == "tv" ? mood.2 : mood.1
+                    chip(mood.0, on: filter.genres == ids) { filter.genres = filter.genres == ids ? [] : ids }
+                }
+            }
+            .padding(.horizontal, 16).pointerDragScroll()
+        }
+        .scrollIndicators(.hidden).reportsRowDrag(id: "explore-genres")
     }
 
     private func phrase(_ lead: String, _ value: Binding<Int>, _ options: [(Int, String)]) -> some View {
@@ -269,7 +286,8 @@ struct ExploreView: View {
     }
 
     private func row(_ item: MetaPreview) -> some View {
-        let tilt: Double = item.id.unicodeScalars.reduce(0) { $0 + Int($1.value) } % 2 == 0 ? 1 : -1
+        let sum: Int = item.id.utf8.reduce(0) { $0 + Int($1) }
+        let tilt: Double = sum.isMultiple(of: 2) ? 1 : -1
         return HStack(spacing: 8) {
             Button { peek = item } label: {
                 HStack(spacing: 16) {
@@ -337,7 +355,7 @@ struct ExploreView: View {
         async let world = TMDBClient.shared.browse(worldFilter, page: 1, rules: rules)
         async let greats = TMDBClient.shared.browse(greatFilter, page: Int.random(in: 1...4), rules: rules)
         let language = Locale.current.localizedString(forLanguageCode: code) ?? code
-        let lists = [("New and highly rated", await new), ("Hidden gems", (try? await gems) ?? []),
+        let lists: [(String, [MetaPreview])] = [("New and highly rated", await new), ("Hidden gems", (try? await gems) ?? []),
                      ("Acclaimed in \(language)", (try? await world) ?? []), ("All-time greats", (try? await greats) ?? [])]
 
         var used = Set(mine.map(\.item.id))

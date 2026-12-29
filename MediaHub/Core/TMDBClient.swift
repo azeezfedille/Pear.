@@ -515,7 +515,7 @@ extension TMDBClient {
     /// Released in the last six months and rated well by enough people.
     func fresh(_ kind: String, rules: ContentRules) async -> [MetaPreview] {
         let date = kind == "tv" ? "first_air_date" : "primary_release_date"
-        var q = ["include_adult": "false", "sort_by": "popularity.desc", "vote_average.gte": "7",
+        var q: [String: String] = ["include_adult": "false", "sort_by": "popularity.desc", "vote_average.gte": "7",
                  "vote_count.gte": kind == "tv" ? "50" : "150",
                  date + ".gte": String(Date.now.addingTimeInterval(-183 * 86400).ISO8601Format().prefix(10)),
                  date + ".lte": String(Date.now.ISO8601Format().prefix(10))]

@@ -435,7 +435,7 @@ struct DetailView: View {
     private var actionBar: some View {
         HStack(spacing: 10) {
             Button { startPlay() } label: {
-                Label(finding ? "Finding source…" : isSeries ? "Play S\(season):E\(episode)" : "Play", systemImage: "play.fill")
+                Label(playTitle, systemImage: "play.fill")
                     .font(.archivo(.headline)).frame(maxWidth: .infinity)
                     .foregroundStyle(theme.onAccent)
             }
@@ -999,6 +999,11 @@ struct DetailView: View {
                                   thumb: ep?.image ?? item.backdropURL,
                                   sourceAddonID: addon.id, sourceSignature: s.signature, p2p: t.p2p)
         showSources = false
+    }
+
+    private var playTitle: String {
+        if finding { return "Finding source…" }
+        return isSeries ? "Play S\(season):E\(episode)" : "Play"
     }
 
     /// Plays with the remembered source when that is turned on. If it can't be matched, the picker opens.

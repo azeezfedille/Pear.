@@ -177,11 +177,6 @@ struct DiscoverPeek: View {
     }
 
     var body: some View {
-        let critics = average(["Rotten Tomatoes": 1, "Metacritic": 1])
-        let audience = average(["IMDb": 10, "RT Audience": 1, "Letterboxd": 20, "Trakt": 1])
-        let saved = library.entry(for: item.id) != nil
-        let quotes = reviews.map { (review: $0, text: $0.content.replacingOccurrences(of: "https?://\\S+", with: "", options: .regularExpression)) }
-            .filter { $0.text.count > 80 }
         ScrollView {
             VStack(spacing: 18) {
                 DiscoverArt(url: ArtworkRotation.shared.url(for: item, role: .backdrop))
@@ -192,77 +187,14 @@ struct DiscoverPeek: View {
                         Text([item.releaseInfo, details?.minutes.map { "\($0) min" }, details?.genres?.first?.name].compactMap { $0 }.joined(separator: " · "))
                             .font(.archivo(.subheadline, weight: .semibold)).foregroundStyle(.secondary)
                     }
-                    HStack(spacing: 10) {
-                        Button(action: onOpen) { Label("Watch", systemImage: "play.fill").frame(maxWidth: .infinity).foregroundStyle(theme.onAccent) }
-                            .pearGlassButton(prominent: true)
-                        if let trailer {
-                            Button { openURL(trailer) } label: { Image(systemName: "film").frame(width: 24, height: 24) }
-                                .pearGlassButton().accessibilityLabel("Trailer")
-                        }
-                        Button {
-                            if saved { TitleActions.removeFromList(item, library: library) }
-                            else { library.set(item, status: .planToWatch) }
-                        } label: { Image(systemName: saved ? "bookmark.fill" : "bookmark").frame(width: 24, height: 24) }
-                        .pearGlassButton().accessibilityLabel(saved ? "Remove from Library" : "Add to Library")
-                    }
-                    .buttonBorderShape(.capsule).controlSize(.large).font(.archivo(.headline))
+                    actions
 
-                    if !scores.isEmpty {
-                        VStack(alignment: .leading, spacing: 16) {
-                            if let c = critics, let a = audience {
-                                Text(abs(c - a) < 10 ? "Critics and viewers agree." : c > a ? "Critics like it more than viewers do." : "Viewers like it more than critics do.")
-                                    .font(.archivo(.headline, weight: .heavy))
-                            }
-                            HStack(spacing: 20) {
-                                if let critics { score("Critics", critics) }
-                                if let audience { score("Audience", audience) }
-                            }
-                            ScrollView(.horizontal) {
-                                HStack(spacing: 16) {
-                                    ForEach(scores, id: \.label) { RatingBadge(rating: $0, flat: true) }
-                                }
-                                .pointerDragScroll()
-                            }
-                            .scrollIndicators(.hidden)
-                        }
-                        .multilineTextAlignment(.leading)
-                        .padding(18).frame(maxWidth: .infinity, alignment: .leading)
-                        .pearGlass(in: RoundedRectangle(cornerRadius: 26, style: .continuous))
-                    }
-
-                    VStack(alignment: .leading, spacing: 8) {
-                        if let t = details?.tagline, !t.isEmpty { Text(t).font(.archivo(.headline)).italic() }
-                        Text(details?.overview ?? item.description ?? "").font(.archivo(.subheadline)).foregroundStyle(.secondary)
-                            .lineLimit(expanded.contains("overview") ? nil : 3)
-                        if let cast = details?.credits?.cast, !cast.isEmpty {
-                            Text("With " + cast.prefix(3).map(\.name).joined(separator: ", ")).font(.archivo(.caption, weight: .semibold))
-                        }
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
-                    .onTapGesture { if expanded.remove("overview") == nil { expanded.insert("overview") } }
+                    verdict
+                    about
                 }
                 .multilineTextAlignment(.center).padding(.horizontal, 20)
 
-                if !quotes.isEmpty {
-                    ScrollView(.horizontal) {
-                        LazyHStack(alignment: .top, spacing: 12) {
-                            ForEach(quotes, id: \.review.id) { q in
-                                VStack(alignment: .leading, spacing: 10) {
-                                    Text(q.text.trimmingCharacters(in: .whitespacesAndNewlines))
-                                        .font(.archivo(.subheadline)).lineLimit(expanded.contains(q.review.id) ? nil : 5, reservesSpace: true)
-                                    Text(q.review.author + (q.review.authorDetails?.rating.map { " · ★ \(Int($0))/10" } ?? ""))
-                                        .font(.archivo(.caption, weight: .bold)).foregroundStyle(theme.accent)
-                                }
-                                .padding(16).containerRelativeFrame(.horizontal) { w, _ in min(w * 0.82, 380) }
-                                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
-                                .onTapGesture { if expanded.remove(q.review.id) == nil { expanded.insert(q.review.id) } }
-                            }
-                        }
-                        .scrollTargetLayout().pointerDragScroll()
-                    }
-                    .contentMargins(.horizontal, 20, for: .scrollContent)
-                    .scrollTargetBehavior(.viewAligned).scrollIndicators(.hidden)
-                }
+                reviewStrip
             }
             .padding(.bottom, 24)
         }
@@ -281,6 +213,94 @@ struct DiscoverPeek: View {
                let imdb = await TMDBClient.shared.imdbID(tmdb: tid, type: item.type) {
                 scores = await MDBListClient.shared.ratings(imdb: imdb, type: item.type)
             }
+        }
+    }
+
+    private var quotes: [(review: TMDBClient.Review, text: String)] {
+        reviews.compactMap { review in
+            let text = review.content.replacingOccurrences(of: "https?://\\S+", with: "", options: .regularExpression)
+            return text.count > 80 ? (review: review, text: text) : nil
+        }
+    }
+
+    private var actions: some View {
+        let saved = library.entry(for: item.id) != nil
+        return HStack(spacing: 10) {
+            Button(action: onOpen) { Label("Watch", systemImage: "play.fill").frame(maxWidth: .infinity).foregroundStyle(theme.onAccent) }
+                .pearGlassButton(prominent: true)
+            if let trailer {
+                Button { openURL(trailer) } label: { Image(systemName: "film").frame(width: 24, height: 24) }
+                    .pearGlassButton().accessibilityLabel("Trailer")
+            }
+            Button {
+                if saved { TitleActions.removeFromList(item, library: library) }
+                else { library.set(item, status: .planToWatch) }
+            } label: { Image(systemName: saved ? "bookmark.fill" : "bookmark").frame(width: 24, height: 24) }
+            .pearGlassButton().accessibilityLabel(saved ? "Remove from Library" : "Add to Library")
+        }
+        .buttonBorderShape(.capsule).controlSize(.large).font(.archivo(.headline))
+    }
+
+    @ViewBuilder private var verdict: some View {
+        let critics = average(["Rotten Tomatoes": 1, "Metacritic": 1])
+        let audience = average(["IMDb": 10, "RT Audience": 1, "Letterboxd": 20, "Trakt": 1])
+        if !scores.isEmpty {
+            VStack(alignment: .leading, spacing: 16) {
+                if let c = critics, let a = audience {
+                    Text(abs(c - a) < 10 ? "Critics and viewers agree." : c > a ? "Critics like it more than viewers do." : "Viewers like it more than critics do.")
+                        .font(.archivo(.headline, weight: .heavy))
+                }
+                HStack(spacing: 20) {
+                    if let critics { score("Critics", critics) }
+                    if let audience { score("Audience", audience) }
+                }
+                ScrollView(.horizontal) {
+                    HStack(spacing: 16) {
+                        ForEach(scores, id: \.label) { RatingBadge(rating: $0, flat: true) }
+                    }
+                    .pointerDragScroll()
+                }
+                .scrollIndicators(.hidden)
+            }
+            .multilineTextAlignment(.leading)
+            .padding(18).frame(maxWidth: .infinity, alignment: .leading)
+            .pearGlass(in: RoundedRectangle(cornerRadius: 26, style: .continuous))
+        }
+    }
+
+    private var about: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if let t = details?.tagline, !t.isEmpty { Text(t).font(.archivo(.headline)).italic() }
+            Text(details?.overview ?? item.description ?? "").font(.archivo(.subheadline)).foregroundStyle(.secondary)
+                .lineLimit(expanded.contains("overview") ? nil : 3)
+            if let cast = details?.credits?.cast, !cast.isEmpty {
+                Text("With " + cast.prefix(3).map(\.name).joined(separator: ", ")).font(.archivo(.caption, weight: .semibold))
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+        .onTapGesture { if expanded.remove("overview") == nil { expanded.insert("overview") } }
+    }
+
+    @ViewBuilder private var reviewStrip: some View {
+        if !quotes.isEmpty {
+            ScrollView(.horizontal) {
+                HStack(alignment: .top, spacing: 12) {
+                    ForEach(quotes, id: \.review.id) { q in
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text(q.text.trimmingCharacters(in: .whitespacesAndNewlines))
+                                .font(.archivo(.subheadline)).lineLimit(expanded.contains(q.review.id) ? nil : 5)
+                            Text(q.review.author + (q.review.authorDetails?.rating.map { " · ★ \(Int($0))/10" } ?? ""))
+                                .font(.archivo(.caption, weight: .bold)).foregroundStyle(theme.accent)
+                        }
+                        .padding(16).containerRelativeFrame(.horizontal) { w, _ in min(w * 0.82, 380) }
+                        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+                        .onTapGesture { if expanded.remove(q.review.id) == nil { expanded.insert(q.review.id) } }
+                    }
+                }
+                .scrollTargetLayout().pointerDragScroll()
+            }
+            .contentMargins(.horizontal, 20, for: .scrollContent)
+            .scrollTargetBehavior(.viewAligned).scrollIndicators(.hidden)
         }
     }
 

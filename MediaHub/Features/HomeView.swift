@@ -879,6 +879,7 @@ struct ContinueCard: View {
         .buttonStyle(PressableStyle())
         .contextMenu {
             Button("Remove from Continue Watching", systemImage: "xmark.circle", role: .destructive) {
+                Haptics.tap()
                 withAnimation { history.remove(entry.id) }
             }
             Divider()
@@ -1043,6 +1044,7 @@ struct UpNextCard: View {
         .buttonStyle(PressableStyle())
         .contextMenu {
             Button("Remove from Continue Watching", systemImage: "xmark.circle", role: .destructive) {
+                Haptics.tap()
                 withAnimation { history.dismissUpNext(entry.item.id) }
             }
             Divider()
@@ -1178,7 +1180,7 @@ struct PosterCard: View {
     }
 
     private var poster: some View {
-        NavigationLink(value: item) {
+        PosterLink(item: item) {
             VStack(alignment: .leading, spacing: 7) {
                 RotatingArtwork(item: item, kind: .poster, size: (width ?? 120) * 1.5)
                     .aspectRatio(2.0 / 3.0, contentMode: .fit)
@@ -1195,6 +1197,7 @@ struct PosterCard: View {
                                 .accessibilityLabel(network?.name ?? "")
                         }
                     }
+                    .zoomSource(cornerRadius: compact ? 9 : 12)
                 if showsTitle {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(item.name).font(.archivo(.footnote, weight: .semibold))

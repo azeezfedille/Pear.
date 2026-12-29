@@ -64,6 +64,7 @@ struct PosterContextMenu: View {
 
     var body: some View {
         Button {
+            Haptics.tap()
             if isWatched { TitleActions.unmarkWatched(item, history: history) }
             else { TitleActions.markWatched(item, history: history) }
         } label: {
@@ -71,6 +72,7 @@ struct PosterContextMenu: View {
                   systemImage: isWatched ? "circle" : "checkmark.circle")
         }
         Button {
+            Haptics.tap()
             if inList { TitleActions.removeFromList(item, library: library) }
             else { library.set(item, status: .planToWatch) }
         } label: {
@@ -80,6 +82,7 @@ struct PosterContextMenu: View {
         if wideLayout {
             let pinned = sidebarPins.isPinned(item.id)
             Button {
+                Haptics.tap()
                 sidebarPins.toggle(item)
             } label: {
                 Label(pinned ? "Unpin from Sidebar" : "Pin to Sidebar",
@@ -89,6 +92,7 @@ struct PosterContextMenu: View {
         if artwork {
             let kept = ArtworkRotation.shared.isPinned(item.id)
             Button {
+                Haptics.tap()
                 if kept { ArtworkRotation.shared.unpin(item.id) } else { ArtworkRotation.shared.pinPoster(item) }
             } label: {
                 Label(kept ? "Resume Poster Rotation" : "Keep Current Poster", systemImage: kept ? "pin.slash" : "pin")

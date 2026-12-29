@@ -189,9 +189,10 @@ struct PersonView: View {
     private func grid(_ list: [PersonProfile.Work]) -> some View {
         LazyVGrid(columns: [GridItem(.adaptive(minimum: 100, maximum: 180), spacing: 10, alignment: .top)], spacing: 14) {
             ForEach(list) { work in
-                NavigationLink(value: work.item) {
+                PosterLink(item: work.item) {
                     VStack(alignment: .leading, spacing: 3) {
                         DiscoverPoster(url: ArtworkRotation.shared.url(for: work.item, role: .poster))
+                            .zoomSource(cornerRadius: 12)
                         Text(work.item.name).font(.archivo(.caption, weight: .semibold)).lineLimit(1)
                         Text([String(work.date.prefix(4)), work.role].filter { !$0.isEmpty }.joined(separator: ", "))
                             .font(.archivo(.caption2)).foregroundStyle(.secondary).lineLimit(1)

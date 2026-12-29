@@ -291,7 +291,7 @@ private struct ThemeCard: View {
     }
 
     var body: some View {
-        NavigationLink(value: item) {
+        PosterLink(item: item) {
             Color.clear
                 .aspectRatio(4.0 / 5.0, contentMode: .fit)
                 .containerRelativeFrame(.horizontal) { w, _ in wide ? 240 * 1.33 : min(w - 56, 440) }
@@ -303,6 +303,7 @@ private struct ThemeCard: View {
                 .overlay(alignment: .bottomLeading) { info }
                 .clipShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
                 .overlay { RoundedRectangle(cornerRadius: 28, style: .continuous).strokeBorder(.white.opacity(0.15), lineWidth: 1) }
+                .zoomSource(cornerRadius: 28)
                 .contentShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
                 .hoverEffect(.lift)
         }

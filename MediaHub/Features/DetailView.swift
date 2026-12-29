@@ -503,6 +503,7 @@ struct DetailView: View {
     /// Round bookmark button: adds/removes the title from the watchlist (Simkl when connected).
     private var listButton: some View {
         Button {
+            Haptics.tap()
             if viaSimkl {
                 guard !onWatchlist else { return }
                 Task {
@@ -527,6 +528,7 @@ struct DetailView: View {
     /// Round checkmark button: marks the whole title watched, or unmarks it.
     private var watchedButton: some View {
         Button {
+            Haptics.tap()
             withAnimation {
                 if isWatched {
                     TitleActions.unmarkWatched(item, history: history)
@@ -745,6 +747,7 @@ struct DetailView: View {
     }
 
     private func setSeasonWatched(_ s: Int, _ watched: Bool) {
+        Haptics.tap()
         withAnimation {
             if watched {
                 let count = details?.seasons?.first(where: { $0.seasonNumber == s })?.episodeCount
@@ -843,6 +846,7 @@ struct DetailView: View {
             // Same actions in the long-press menu and the card's "..." button.
             downloadMenu(season: season, episode: ep.id, ep: ep)
             Button("Mark as Watched", systemImage: "checkmark.circle") {
+                Haptics.tap()
                 withAnimation {
                     history.markWatched(item, key: "\(season):\(ep.id)", season: season, episode: ep.id,
                                         duration: Double(ep.runtime ?? 45) * 60,
@@ -850,6 +854,7 @@ struct DetailView: View {
                 }
             }
             Button("Mark Episodes Until Here as Watched", systemImage: "checkmark.circle.fill") {
+                Haptics.tap()
                 withAnimation {
                     history.markThrough(episode: ep.id, season: season, item: item,
                                         duration: Double(ep.runtime ?? 45) * 60,
@@ -857,6 +862,7 @@ struct DetailView: View {
                 }
             }
             Button("Unmark as Watched", systemImage: "circle", role: .destructive) {
+                Haptics.tap()
                 withAnimation {
                     history.unmarkThrough(episode: ep.id, season: season, item: item)
                 }

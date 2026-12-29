@@ -81,12 +81,13 @@ struct FranchiseSection<CurrentActions: View>: View {
                 NavigationLink(value: film.item) { Label("Details", systemImage: "info.circle") }
             }
             if watched {
-                Button("Unmark as Watched", systemImage: "circle", role: .destructive) { unmark(film) }
+                Button("Unmark as Watched", systemImage: "circle", role: .destructive) { Haptics.tap(); unmark(film) }
             } else {
-                Button("Mark as Watched", systemImage: "checkmark.circle") { mark(film) }
+                Button("Mark as Watched", systemImage: "checkmark.circle") { Haptics.tap(); mark(film) }
             }
             if film.number > 1 {
                 Button("Mark Films Until Here as Watched", systemImage: "checkmark.circle.fill") {
+                    Haptics.tap()
                     for f in films where f.number <= film.number && !isWatched(f)
                         && (f.id == film.id || (!f.date.isEmpty && f.date <= EpisodeItem.todayString)) {
                         mark(f)

@@ -296,6 +296,7 @@ struct DiscoverPeek: View {
                     .pearGlassButton().accessibilityLabel("Trailer")
             }
             Button {
+                Haptics.tap()
                 if saved { TitleActions.removeFromList(item, library: library) }
                 else { library.set(item, status: .planToWatch) }
             } label: { Image(systemName: saved ? "bookmark.fill" : "bookmark").frame(width: 24, height: 24) }

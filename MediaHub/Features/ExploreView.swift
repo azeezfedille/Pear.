@@ -31,6 +31,8 @@ struct ExploreView: View {
     @State private var loadedKey = ""
     @State private var editing = false
     @State private var peek: MetaPreview?
+    @State private var peekSource: String?
+    @Namespace private var peekZoom
     @State private var pending: MetaPreview?
 
     private var visible: [MetaPreview] {
@@ -51,6 +53,7 @@ struct ExploreView: View {
                 } else { content }
             }
             .navigationTitle("Discover")
+            .environment(\.zoomNamespace, peekZoom)
             .profileToolbar()
             .shellDestinations()
         }
@@ -66,6 +69,7 @@ struct ExploreView: View {
             pending = nil
         }) { item in
             DiscoverPeek(item: item) { pending = item; peek = nil }
+                .zoomDestination(peekSource, in: peekZoom)
         }
         .task(id: filter.kind) { genres = await TMDBClient.shared.genres(filter.kind) }
         .task(id: key) {
@@ -221,7 +225,7 @@ struct ExploreView: View {
 
     private func card(_ item: MetaPreview, why: String) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            Button { peek = item } label: {
+            Button { open(item, from: "hero-" + item.id) } label: {
                 VStack(alignment: .leading, spacing: 6) {
                     DiscoverArt(url: ArtworkRotation.shared.url(for: item, role: .backdrop))
                         .overlay(alignment: .topLeading) {
@@ -231,6 +235,7 @@ struct ExploreView: View {
                                     .background(.ultraThinMaterial, in: Capsule()).padding(8)
                             }
                         }
+                        .zoomSource(cornerRadius: 16, id: "hero-" + item.id)
                     Text(item.name).font(.archivo(.title3, weight: .heavy)).lineLimit(1).padding(.top, 4)
                     Text([item.rating.map { String(format: "★ %.1f", $0) }, caption(item)].compactMap { $0 }.joined(separator: " · "))
                         .font(.archivo(.caption, weight: .semibold)).foregroundStyle(theme.accent).lineLimit(1)
@@ -240,8 +245,8 @@ struct ExploreView: View {
             }
             .buttonStyle(PressableStyle()).posterContextMenu(item)
             HStack(spacing: 8) {
-                Button { peek = item } label: { Text("See it").frame(maxWidth: .infinity) }.buttonStyle(.borderedProminent)
-                Button { withAnimation { dismissed += item.id + "," } } label: { Text("Not this one").frame(maxWidth: .infinity) }.buttonStyle(.bordered)
+                Button { open(item, from: "hero-" + item.id) } label: { Text("See it").frame(maxWidth: .infinity) }.buttonStyle(.borderedProminent)
+                Button { Haptics.tap(); withAnimation { dismissed += item.id + "," } } label: { Text("Not this one").frame(maxWidth: .infinity) }.buttonStyle(.bordered)
                 saveButton(item).buttonStyle(.bordered)
             }
             .buttonBorderShape(.capsule).font(.archivo(.subheadline, weight: .semibold))
@@ -251,9 +256,15 @@ struct ExploreView: View {
         .containerRelativeFrame(.horizontal) { w, _ in min(w * 0.9, 420) }
     }
 
+    private func open(_ item: MetaPreview, from source: String) {
+        peekSource = source
+        peek = item
+    }
+
     private func saveButton(_ item: MetaPreview) -> some View {
         let inList = library.entry(for: item.id) != nil
         return Button {
+            Haptics.tap()
             if inList { TitleActions.removeFromList(item, library: library) }
             else { library.set(item, status: .planToWatch) }
         } label: { Image(systemName: inList ? "bookmark.fill" : "bookmark").frame(width: 24, height: 24).contentShape(Rectangle()) }
@@ -289,9 +300,10 @@ struct ExploreView: View {
         let sum: Int = item.id.utf8.reduce(0) { $0 + Int($1) }
         let tilt: Double = sum.isMultiple(of: 2) ? 1 : -1
         return HStack(spacing: 8) {
-            Button { peek = item } label: {
+            Button { open(item, from: "row-" + item.id) } label: {
                 HStack(spacing: 16) {
                     DiscoverPoster(url: ArtworkRotation.shared.url(for: item, role: .poster))
+                        .zoomSource(cornerRadius: 12, id: "row-" + item.id)
                         .frame(width: 84).rotationEffect(.degrees(tilt * 2.5))
                     VStack(alignment: .leading, spacing: 4) {
                         Text(item.name).font(.archivo(.headline, weight: .heavy)).lineLimit(2)

@@ -7,11 +7,11 @@ import AppKit
 
 /// Static look-and-feel constants. The accent colour itself is user-chosen: see `ThemeStore`.
 enum Theme {
-    static let defaultHex = "#7D5CFF"      // electric violet
+    static let defaultHex = "#B7B2FF"      // lavender
     /// Stored in place of a hex value: no accent colour, the neutral iOS look (white in dark mode, black in light mode).
     static let systemHex = "system"
     static let presets: [(name: String, hex: String)] = [
-        ("Violet", "#7D5CFF"), ("Pink", "#FF5C8D"), ("Blue", "#2F80FF"), ("Cyan", "#14B8D4"),
+        ("Lavender", defaultHex), ("Violet", "#7D5CFF"), ("Pink", "#FF5C8D"), ("Blue", "#2F80FF"), ("Cyan", "#14B8D4"),
         ("Green", "#22C55E"), ("Gold", "#F5B301"), ("Orange", "#FF8A1F"), ("Red", "#EF4444"),
     ]
     /// Colourful glows and hero art read best on black. Set to false to follow the system appearance.
@@ -66,7 +66,7 @@ extension Color {
         let (r, g, b, _) = pearRGBA
         func lin(_ c: CGFloat) -> CGFloat { c <= 0.03928 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4) }
         let lum = 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b)
-        return lum > 0.5 ? .black : .white
+        return lum > 0.45 ? .black : .white
     }
     var hexString: String {
         let (r, g, b, _) = pearRGBA

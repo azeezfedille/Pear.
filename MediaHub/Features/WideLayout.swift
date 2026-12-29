@@ -86,13 +86,28 @@ final class ShellNav {
 
 extension View {
     /// The destinations every tab stack and the catalogue page register.
-    func shellDestinations() -> some View {
-        self
-            .navigationDestination(for: MetaPreview.self) { DetailView(item: $0) }
-            .navigationDestination(for: ResumeTarget.self) { DetailView(item: $0.item, startSeason: $0.season, startEpisode: $0.episode) }
-            .navigationDestination(for: CastMember.self) { PersonView(person: $0) }
-            .navigationDestination(for: CastList.self) { CastGridView(list: $0) }
-            .navigationDestination(for: CatalogRow.self) { row in PushedFoldPage { CatalogGridView(row: row) } }
+    func shellDestinations() -> some View { modifier(ShellDestinations()) }
+}
+
+private struct ShellDestinations: ViewModifier {
+    /// One per stack, shared by its posters and the pages they open.
+    @Namespace private var zoom
+
+    func body(content: Content) -> some View {
+        content
+            .environment(\.zoomNamespace, zoom)
+            .navigationDestination(for: ZoomRoute.self) {
+                DetailView(item: $0.item).zoomDestination($0.source, in: zoom).environment(\.zoomNamespace, zoom)
+            }
+            .navigationDestination(for: MetaPreview.self) { DetailView(item: $0).environment(\.zoomNamespace, zoom) }
+            .navigationDestination(for: ResumeTarget.self) {
+                DetailView(item: $0.item, startSeason: $0.season, startEpisode: $0.episode).environment(\.zoomNamespace, zoom)
+            }
+            .navigationDestination(for: CastMember.self) { PersonView(person: $0).environment(\.zoomNamespace, zoom) }
+            .navigationDestination(for: CastList.self) { CastGridView(list: $0).environment(\.zoomNamespace, zoom) }
+            .navigationDestination(for: CatalogRow.self) { row in
+                PushedFoldPage { CatalogGridView(row: row) }.environment(\.zoomNamespace, zoom)
+            }
     }
 }
 

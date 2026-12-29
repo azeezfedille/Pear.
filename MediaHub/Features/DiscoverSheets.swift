@@ -57,16 +57,18 @@ struct DiscoverFilterSheet: View {
     let onSave: (String) -> Void
     @Environment(\.dismiss) private var dismiss
     @Environment(ThemeStore.self) private var theme
+    @Environment(ContentPrefs.self) private var contentPrefs
     @State private var name = ""
-    @AppStorage("discover.region") private var homeRegion = Locale.current.region?.identifier ?? "US"
+    /// Streaming availability is per country in TMDB, with no worldwide option: the US list is used for everyone.
+    private static let region = "US"
     @State private var services: [TMDBClient.Provider]?
     @State private var fetching = true
-    private var region: String { filter.region ?? homeRegion }
-    private static let regions: [(code: String, name: String)] = Locale.Region.isoRegions.map(\.identifier)
-        .filter { $0.count == 2 }
-        .map { ($0, Locale.current.localizedString(forRegionCode: $0) ?? $0) }
-        .sorted { $0.name < $1.name }
     @AppStorage("discover.hideWatched") private var hideWatched = true
+
+    private var languages: [String] {
+        ["en", "ar", "fr", "es", "de", "it", "ja", "ko", "hi", "tr"]
+            .filter { !contentPrefs.rules.hidesLanguage($0) || $0 == filter.language }
+    }
 
     private static let vibes = ["heist", "time travel", "revenge", "survival", "dystopia", "coming of age", "serial killer",
                                 "based on true story", "small town", "space", "martial arts", "friendship"]
@@ -86,13 +88,12 @@ struct DiscoverFilterSheet: View {
                     })
                 }
                 Section {
-                    Picker("Country", selection: Binding(get: { region }, set: {
-                        homeRegion = $0; filter.providers = nil; filter.region = nil
-                    })) { ForEach(Self.regions, id: \.code) { Text($0.name).tag($0.code) } }
                     if fetching { ProgressView() }
                     else if let services, !services.isEmpty { logos(services) }
-                    else { Text(services == nil ? "Couldn’t load services." : "No services listed for this country.").foregroundStyle(.secondary) }
-                } header: { Text("Streaming on") } footer: { Text("Availability data from JustWatch.") }
+                    else { Text(services == nil ? "Couldn’t load services." : "No services listed.").foregroundStyle(.secondary) }
+                } header: { Text("Streaming on") } footer: {
+                    Text("US services and availability. Data from JustWatch.")
+                }
                 Section("Vibes") {
                     chips(Self.vibes.map { v in
                         (v.capitalized, filter.vibes?.contains(v) == true, false, {
@@ -117,7 +118,11 @@ struct DiscoverFilterSheet: View {
                     }
                     Picker("Language", selection: $filter.language) {
                         Text("Any").tag("")
-                        ForEach(["en", "ar", "fr", "es", "de", "it", "ja", "ko", "hi", "tr"], id: \.self) {
+                        // Follows the content settings. A current choice stays listed so the picker can show it.
+                        if !contentPrefs.rules.hiddenCategories.contains(.european) || filter.language == DiscoverFilter.europe {
+                            Text("European (non-English)").tag(DiscoverFilter.europe)
+                        }
+                        ForEach(languages, id: \.self) {
                             Text(Locale.current.localizedString(forLanguageCode: $0) ?? $0).tag($0)
                         }
                     }
@@ -127,9 +132,9 @@ struct DiscoverFilterSheet: View {
                     Button("Save filter") { onSave(name); dismiss() }.disabled(name.isEmpty)
                 }
             }
-            .task(id: region + filter.kind) {
+            .task(id: filter.kind) {
                 fetching = true
-                let list = await TMDBClient.shared.providers(filter.kind, region: region)
+                let list = await TMDBClient.shared.providers(filter.kind, region: Self.region)
                 guard !Task.isCancelled else { return }
                 services = list; fetching = false
             }
@@ -149,9 +154,11 @@ struct DiscoverFilterSheet: View {
         ScrollView(.horizontal) {
             LazyHStack(spacing: 12) {
                 ForEach(list) { s in
-                    let on = filter.providers?.contains(s.id) == true
+                    let on = filter.region == Self.region && filter.providers?.contains(s.id) == true
                     Button {
-                        filter.region = region
+                        // A filter saved for another country starts over rather than mixing the two.
+                        if filter.region != Self.region { filter.providers = nil }
+                        filter.region = Self.region
                         filter.providers = (filter.providers ?? []).symmetricDifference([s.id])
                     } label: {
                         RemoteImage(url: s.logo, size: 52)

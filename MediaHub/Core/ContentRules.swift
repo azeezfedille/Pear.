@@ -3,15 +3,15 @@ import Foundation
 /// A kind of title the user can switch off (Settings -> Content & catalogues).
 /// Most are plain TMDB genres. Anime and Cartoons are both "Animation" on TMDB, so they are told apart by where the
 /// title comes from: Japanese animation is anime, everything else animated is a cartoon (see `TitleTraits`).
-/// The region categories (Asian, Indian & South Asian, Other foreign-language) are decided by origin alone and only
-/// ever apply to live-action titles: animation is governed by Anime and Cartoons. They don't overlap, so each
+/// The region categories (Asian, Indian & South Asian, European, Other foreign-language) are decided by origin alone
+/// and only ever apply to live-action titles: animation is governed by Anime and Cartoons. They don't overlap, so each
 /// non-English live-action title belongs to exactly one of them.
 enum ContentCategory: String, CaseIterable, Identifiable, Sendable {
     case anime, cartoons, kids, documentary, reality, talkNews, soap, horror, romance
-    case asian, indian, foreign, music, tvMovies
+    case asian, indian, european, foreign, music, tvMovies
 
     /// Decided by where a title comes from (language / country), not by its genres.
-    static let regions: [ContentCategory] = [.asian, .indian, .foreign]
+    static let regions: [ContentCategory] = [.asian, .indian, .european, .foreign]
     /// Everything else, in the order the settings screen lists it.
     static let kinds: [ContentCategory] = allCases.filter { !regions.contains($0) }
     var isRegion: Bool { Self.regions.contains(self) }
@@ -31,6 +31,7 @@ enum ContentCategory: String, CaseIterable, Identifiable, Sendable {
         case .romance: return "Romance"
         case .asian: return "Asian film & TV"
         case .indian: return "Indian & South Asian"
+        case .european: return "European (non-English)"
         case .foreign: return "Other foreign-language"
         case .music: return "Music & musicals"
         case .tvMovies: return "TV movies"
@@ -50,7 +51,8 @@ enum ContentCategory: String, CaseIterable, Identifiable, Sendable {
         case .romance: return "Romance films and series."
         case .asian: return "Live-action from Japan, Korea, China, Taiwan, Hong Kong and Southeast Asia (K-dramas, C-dramas, J-dramas). Anime has its own switch."
         case .indian: return "Bollywood and South Indian cinema, plus other South Asian film and TV."
-        case .foreign: return "Live-action not made in English or in Asia: European, Latin American, Turkish, Middle Eastern, African."
+        case .european: return "Live-action from Europe not made in English: Spain, France, Germany, Italy, the Nordics and more."
+        case .foreign: return "Other live-action not made in English: Latin American, Turkish, Middle Eastern, African."
         case .music: return "Concerts, music documentaries, biopics and musicals."
         case .tvMovies: return "Made-for-TV films."
         }
@@ -69,7 +71,8 @@ enum ContentCategory: String, CaseIterable, Identifiable, Sendable {
         case .romance: return "heart.fill"
         case .asian: return "globe.asia.australia.fill"
         case .indian: return "globe.central.south.asia.fill"
-        case .foreign: return "globe.europe.africa.fill"
+        case .european: return "globe.europe.africa.fill"
+        case .foreign: return "globe"
         case .music: return "music.note"
         case .tvMovies: return "tv.fill"
         }
@@ -78,7 +81,7 @@ enum ContentCategory: String, CaseIterable, Identifiable, Sendable {
     /// TMDB genre ids that put a title in this category. nil for Anime, Cartoons and the regions, which depend on origin.
     var genreIDs: Set<Int>? {
         switch self {
-        case .anime, .cartoons, .asian, .indian, .foreign: return nil
+        case .anime, .cartoons, .asian, .indian, .european, .foreign: return nil
         case .kids: return [10762, 10751]        // Kids (TV), Family
         case .documentary: return [99]
         case .reality: return [10764]
@@ -107,6 +110,9 @@ struct TitleTraits: Codable, Hashable, Sendable {
     var hasOrigin: Bool { language != nil || !countries.isEmpty }
     var isJapanese: Bool { language == "ja" || countries.contains("JP") }
 
+    /// The language alone can't say whether this is European (movie lists carry no country).
+    var needsCountry: Bool { countries.isEmpty && Region.sharedLanguages.contains(language?.lowercased() ?? "") }
+
     /// Which region a live-action title belongs to, or nil for English-language titles (and anything we can't place).
     /// The language decides when it is known; the country only when there is no language, so an English-language
     /// film shot in Japan isn't "Asian".
@@ -114,7 +120,12 @@ struct TitleTraits: Codable, Hashable, Sendable {
         if let l = language?.lowercased(), !l.isEmpty, l != "xx" {
             if Region.eastAsianLanguages.contains(l) { return .asian }
             if Region.southAsianLanguages.contains(l) { return .indian }
-            return l == "en" ? nil : .foreign
+            if l == "en" { return nil }
+            guard Region.europeanLanguages.contains(l) else { return .foreign }
+            // Spanish, French and Portuguese are also made outside Europe: there the country decides.
+            if Region.sharedLanguages.contains(l), !countries.isEmpty,
+               !countries.contains(where: Region.europeanCountries.contains) { return .foreign }
+            return .european
         }
         if countries.contains(where: Region.eastAsianCountries.contains) { return .asian }
         if countries.contains(where: Region.southAsianCountries.contains) { return .indian }
@@ -128,6 +139,14 @@ enum Region {
     static let southAsianLanguages: Set<String> = ["hi", "ta", "te", "ml", "kn", "bn", "mr", "pa", "gu", "ur", "or", "as", "ne", "si"]
     static let eastAsianCountries: Set<String> = ["JP", "KR", "CN", "TW", "HK", "MO", "TH", "VN", "ID", "MY", "PH", "SG", "KH", "LA", "MM", "MN"]
     static let southAsianCountries: Set<String> = ["IN", "PK", "BD", "LK", "NP"]
+    static let europeanLanguages: Set<String> = ["es", "fr", "de", "it", "pt", "nl", "sv", "da", "no", "nb", "nn", "fi", "is",
+        "pl", "cs", "sk", "hu", "ro", "bg", "el", "hr", "sr", "sh", "bs", "sl", "sq", "mk", "uk", "be", "ru", "lt", "lv",
+        "et", "ca", "eu", "gl", "ga", "cy", "gd", "mt", "lb", "rm"]
+    /// European languages with a large film and TV industry outside Europe too.
+    static let sharedLanguages: Set<String> = ["es", "fr", "pt"]
+    static let europeanCountries: Set<String> = ["AD", "AL", "AT", "BA", "BE", "BG", "BY", "CH", "CY", "CZ", "DE", "DK", "EE",
+        "ES", "FI", "FR", "GB", "GR", "HR", "HU", "IE", "IS", "IT", "LI", "LT", "LU", "LV", "MC", "MD", "ME", "MK", "MT",
+        "NL", "NO", "PL", "PT", "RO", "RS", "RU", "SE", "SI", "SK", "SM", "UA", "VA", "XK", "CS", "SU", "XC", "YU"]
 }
 
 /// Add-ons list genres by name ("Reality-TV"). Maps the ones the filter cares about to their TMDB ids.
@@ -172,15 +191,17 @@ struct ContentRules: Hashable, Sendable {
 
     var hasFilters: Bool { !hiddenCategories.isEmpty }
 
-    /// Some region (Asian, Indian & South Asian, Other foreign-language) is switched off.
+    /// Some region (Asian, Indian & South Asian, European, Other foreign-language) is switched off.
     var hidesRegions: Bool { hiddenCategories.contains { $0.isRegion } }
 
     /// True when a theme row built from titles in this original language could only ever show hidden titles
     /// ("K-Drama Fever" with Asian titles off), so it needn't be fetched at all.
     func hidesLanguage(_ language: String) -> Bool {
         guard hidesRegions else { return false }
-        let t = TitleTraits(genres: [], language: language, countries: [])
-        return t.region.map { hiddenCategories.contains($0) } ?? false
+        guard let region = TitleTraits(genres: [], language: language, countries: []).region else { return false }
+        // Made on both sides of the Atlantic: nothing is certain to be hidden unless both sides are off.
+        if Region.sharedLanguages.contains(language) { return hiddenCategories.isSuperset(of: [.european, .foreign]) }
+        return hiddenCategories.contains(region)
     }
 
     /// Something is switched off (a category, a row or search filtering). Catalogues the user added don't count:
@@ -269,6 +290,8 @@ struct ContentRules: Hashable, Sendable {
         // Live-action: hidden when its region is switched off.
         guard hidesRegions else { return .keep }
         guard t.hasOrigin else { return .undecided }
+        // Only worth a lookup when the two possible answers differ.
+        if t.needsCountry, hiddenCategories.contains(.european) != hiddenCategories.contains(.foreign) { return .undecided }
         if let r = t.region, hiddenCategories.contains(r) { return .hide }
         return .keep
     }
@@ -276,19 +299,23 @@ struct ContentRules: Hashable, Sendable {
     /// Verdict when a lookup isn't possible (no TMDB key, offline, unknown id). Animation of unknown origin goes when
     /// either animation category is hidden, since it might be either. Titles we know nothing about stay.
     func fallbackHides(_ item: MetaPreview) -> Bool {
-        guard let t = item.traits, t.isAnimation else { return false }
-        return hiddenCategories.contains(.anime) || hiddenCategories.contains(.cartoons)
+        guard let t = item.traits else { return false }
+        if t.isAnimation { return hiddenCategories.contains(.anime) || hiddenCategories.contains(.cartoons) }
+        // Country unknown: go by the language.
+        return t.region.map { hiddenCategories.contains($0) } ?? false
     }
 }
 
 /// Stored tolerantly: a value written by a newer build (an unknown category) is dropped, never fatal.
 extension ContentRules: Codable {
-    private enum K: String, CodingKey { case categories, rows, added, filterSearch }
+    private enum K: String, CodingKey { case categories, rows, added, filterSearch, europeSplit }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: K.self)
         let names = (try? c.decodeIfPresent([String].self, forKey: .categories)) ?? []
         hiddenCategories = Set(names.compactMap(ContentCategory.init(rawValue:)))
+        // Saved before Europe had its own switch, when "Other foreign-language" covered it.
+        if !c.contains(.europeSplit), hiddenCategories.contains(.foreign) { hiddenCategories.insert(.european) }
         hiddenRows = Set((try? c.decodeIfPresent([String].self, forKey: .rows)) ?? [])
         addedRows = Set((try? c.decodeIfPresent([String].self, forKey: .added)) ?? [])
         filterSearch = (try? c.decodeIfPresent(Bool.self, forKey: .filterSearch)) ?? false
@@ -300,5 +327,6 @@ extension ContentRules: Codable {
         try c.encode(hiddenRows.sorted(), forKey: .rows)
         try c.encode(addedRows.sorted(), forKey: .added)
         try c.encode(filterSearch, forKey: .filterSearch)
+        try c.encode(true, forKey: .europeSplit)
     }
 }

@@ -377,8 +377,9 @@ actor TMDBClient {
         let titles = p.results.filter { $0.posterPath != nil }.map { i in
             ThemedTitle(item: preview(i, kind: kind), genres: Array((i.genreIds ?? []).compactMap { names[$0] }.prefix(2)))
         }
-        // TMDB items always carry their genres and language, so this never needs a lookup.
-        return titles.filter { rules.outcome(for: $0.item) != .hide }
+        // Usually decided from what the list carries; Spanish, French and Portuguese films may need their country.
+        let allowed = Set(await TitleClassifier.shared.filter(titles.map(\.item), rules: rules).map(\.id))
+        return titles.filter { allowed.contains($0.item.id) }
     }
 
     func imdbID(tmdb id: Int, type: String) async -> String? {
@@ -471,6 +472,8 @@ struct ThemedTitle: Identifiable, Sendable {
 }
 
 struct DiscoverFilter: Codable, Equatable {
+    /// `language` value standing for every non-English European language.
+    static let europe = "europe"
     var kind = "movie"
     var genres: Set<Int> = []
     var decade = 0, minRating = 0, maxMinutes = 0      // 0 = any
@@ -544,7 +547,10 @@ extension TMDBClient {
         if !until.isEmpty { q[date + ".lte"] = until }
         if f.minRating > 0 { q["vote_average.gte"] = String(f.minRating); if q["vote_count.gte"] == nil { q["vote_count.gte"] = "100" } }
         if f.maxMinutes > 0 { q["with_runtime.lte"] = String(f.maxMinutes); q["with_runtime.gte"] = "1" }
-        if !f.language.isEmpty { q["with_original_language"] = f.language }
+        if !f.language.isEmpty {
+            q["with_original_language"] = f.language == DiscoverFilter.europe
+                ? Region.europeanLanguages.sorted().joined(separator: "|") : f.language
+        }
         if let x = f.excluded, !x.isEmpty {
             q["without_genres"] = ([q["without_genres"]].compactMap { $0 } + x.sorted().map(String.init)).joined(separator: ",")
         }

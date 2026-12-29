@@ -32,7 +32,9 @@ actor TitleClassifier {
             switch rules.outcome(for: item, resolved: cache[Self.key(item)]) {
             case .hide: hide[i] = true
             case .keep: break
-            case .undecided: pending.append(i)
+            case .undecided:
+                // Already looked up and TMDB had no more to say: don't ask again.
+                if cache[Self.key(item)] != nil { hide[i] = rules.fallbackHides(item) } else { pending.append(i) }
             }
         }
 

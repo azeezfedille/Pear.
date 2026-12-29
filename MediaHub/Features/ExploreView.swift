@@ -379,7 +379,10 @@ struct ExploreView: View {
         defer { if wanted == key { loading = false } }
         let next = page + 1
         let raw = (try? await TMDBClient.shared.browse(f, page: next, rules: rules)) ?? []
-        let kept = await TitleClassifier.shared.filter(raw, rules: rules)
+        // The European choice leaves out Latin American, Quebec and African titles in the same languages.
+        var shownRules = rules
+        if f.language == DiscoverFilter.europe { shownRules.hiddenCategories.insert(.foreign) }
+        let kept = await TitleClassifier.shared.filter(raw, rules: shownRules)
         guard wanted == key, !Task.isCancelled else { return }
         page = next
         done = raw.isEmpty || next >= 40

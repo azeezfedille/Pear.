@@ -7,8 +7,11 @@ import CryptoKit
 enum ImageMemory {
     static let cache: NSCache<NSString, UIImage> = {
         let c = NSCache<NSString, UIImage>()
-        c.totalCostLimit = 60 << 20
-        c.countLimit = 250
+        // Sized to the device. At a flat 60 MB, Home's hero and theme art alone pushed posters out, so scrolling
+        // back decoded them all over again. The system still empties it under memory pressure.
+        let share = Int(ProcessInfo.processInfo.physicalMemory / 40)
+        c.totalCostLimit = min(max(share, 96 << 20), 160 << 20)
+        c.countLimit = 500
         return c
     }()
 

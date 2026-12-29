@@ -1160,8 +1160,9 @@ struct PosterCard: View {
             .frame(width: width, alignment: .topLeading)
             // Visible cards only (LazyHStack/LazyVGrid); cancelled when scrolled away, cached afterwards.
             .task(id: item.id) {
-                network = nil
-                guard showNetwork, item.type == "series", TMDBClient.shared.hasKey else { return }
+                if network != nil { network = nil }
+                guard showNetwork, item.type == "series", TMDBClient.shared.hasKey,
+                      TMDBClient.knownNetwork(item.id) == nil else { return }
                 network = await TMDBClient.shared.network(for: item.id, type: item.type)
             }
             // Long tap: dropdown with mark as watched / add to library / details.
@@ -1179,6 +1180,10 @@ struct PosterCard: View {
         }
     }
 
+    private var badge: TMDBClient.NetworkBadge? {
+        showNetwork && item.type == "series" ? network ?? TMDBClient.knownNetwork(item.id) : nil
+    }
+
     private var poster: some View {
         PosterLink(item: item) {
             VStack(alignment: .leading, spacing: 7) {
@@ -1188,13 +1193,13 @@ struct PosterCard: View {
                     .clipShape(RoundedRectangle(cornerRadius: compact ? 9 : 12, style: .continuous))
                     .overlay(alignment: .topLeading) { watchedBadge }
                     .overlay(alignment: .topLeading) {
-                        if let logo = network?.logo {
+                        if let logo = badge?.logo {
                             LogoImage(url: logo)
                                 .frame(maxWidth: compact ? 24 : 34, maxHeight: compact ? 10 : 14)
                                 .padding(.horizontal, compact ? 4 : 6).padding(.vertical, compact ? 3 : 5)
                                 .background(.white.opacity(0.92), in: RoundedRectangle(cornerRadius: compact ? 6 : 8, style: .continuous))
                                 .padding(compact ? 4 : 6)
-                                .accessibilityLabel(network?.name ?? "")
+                                .accessibilityLabel(badge?.name ?? "")
                         }
                     }
                     .zoomSource(cornerRadius: compact ? 9 : 12)

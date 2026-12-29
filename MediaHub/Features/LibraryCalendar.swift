@@ -31,6 +31,22 @@ struct LibraryCalendar: View {
         .task(id: ReleaseCalendar.key(shows: shows, movies: movies)) {
             await model.load(shows: shows, movies: movies)
         }
+        .task(id: [month.timeIntervalSinceReferenceDate, Double(model.releases.count)]) { await prefetchArtwork() }
+    }
+
+    /// Decodes the posters of the shown month and its neighbours ahead of time, so a flip lands with its artwork
+    /// already in memory instead of popping in cell by cell during the transition.
+    private func prefetchArtwork() async {
+        try? await Task.sleep(for: .milliseconds(350))     // let a flip that is under way finish first
+        for offset in [0, 1, -1] {
+            guard let target = Calendar.current.date(byAdding: .month, value: offset, to: month).map({ Self.monthStart($0) }) else { continue }
+            for release in model.releases where Self.monthStart(release.date) == target {
+                if Task.isCancelled { return }
+                guard let url = ArtworkRotation.shared.url(for: release.item, role: .poster) else { continue }
+                _ = await ImagePipeline.shared.image(for: url, maxPixel: 120)     // grid
+                _ = await ImagePipeline.shared.image(for: url, maxPixel: 240)     // agenda
+            }
+        }
     }
 
     // MARK: Next up
@@ -91,26 +107,42 @@ struct LibraryCalendar: View {
                 arrow("chevron.left", "Previous month", enabled: month > first) { step(-1) }
                 arrow("chevron.right", "Next month", enabled: month < last) { step(1) }
             }
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 4), count: 7), spacing: 4) {
-                ForEach(0..<7, id: \.self) { i in
-                    Text(symbols[(cal.firstWeekday - 1 + i) % 7])
-                        .font(.archivo(.caption2, weight: .bold)).foregroundStyle(.secondary)
-                }
-                // Ids start after the weekday header's, so the two never clash inside the grid.
-                ForEach(7..<(7 + lead + length), id: \.self) { slot in
-                    let i = slot - 7
-                    if i < lead {
-                        Color.clear.frame(height: 62)
-                    } else if let date = cal.date(byAdding: .day, value: i - lead, to: month) {
-                        cell(date, byDay[date] ?? [])
-                    }
-                }
-            }
+            monthGrid(byDay, symbols: symbols, lead: lead, length: length)
+            // Flattened first, so the blur transition filters one layer per month rather than every cell and poster.
+            .compositingGroup()
             .id(month)
             .transition(.blurReplace)
         }
         .padding(12)
         .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 26, style: .continuous))
+    }
+
+    /// Plain stacks, not a lazy grid: there are never more than 49 cells, and they all need to be there at once for
+    /// the month transition.
+    private func monthGrid(_ byDay: [Date: [Release]], symbols: [String], lead: Int, length: Int) -> some View {
+        let cal = Calendar.current
+        let weeks = (lead + length + 6) / 7
+        return VStack(spacing: 4) {
+            HStack(spacing: 4) {
+                ForEach(0..<7, id: \.self) { i in
+                    Text(symbols[(cal.firstWeekday - 1 + i) % 7])
+                        .font(.archivo(.caption2, weight: .bold)).foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity)
+                }
+            }
+            ForEach(0..<weeks, id: \.self) { week in
+                HStack(spacing: 4) {
+                    ForEach(0..<7, id: \.self) { weekday in
+                        let i: Int = week * 7 + weekday - lead
+                        if i >= 0, i < length, let date = cal.date(byAdding: .day, value: i, to: month) {
+                            cell(date, byDay[date] ?? [])
+                        } else {
+                            Color.clear.frame(height: 62)
+                        }
+                    }
+                }
+            }
+        }
     }
 
     private func arrow(_ symbol: String, _ label: String, enabled: Bool, action: @escaping () -> Void) -> some View {
@@ -163,7 +195,7 @@ struct LibraryCalendar: View {
         }
         .buttonStyle(PressableStyle())
         .disabled(releases.isEmpty)
-        .accessibilityLabel(date.formatted(.dateTime.month(.wide).day()))
+        .accessibilityLabel(Text(date, format: .dateTime.month(.wide).day()))
         .accessibilityValue(releases.map(\.item.name).joined(separator: ", "))
         .accessibilityAddTraits(on ? .isSelected : [])
     }

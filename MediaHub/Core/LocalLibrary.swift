@@ -16,7 +16,9 @@ final class LocalLibrary {
         var id: String { item.id }
     }
 
-    private(set) var entries: [Entry] = []
+    private(set) var entries: [Entry] = [] { didSet { lookup = nil } }
+    /// id and alias -> entry, rebuilt on the first lookup after a change.
+    @ObservationIgnored private var lookup: [String: Entry]?
     @ObservationIgnored private var profileID = ProfileKeys.activeID
     private var storeKey: String { ProfileKeys.scoped("library.local", profileID) }
 
@@ -34,7 +36,18 @@ final class LocalLibrary {
 
     // MARK: Lookup
 
-    func entry(for id: String) -> Entry? { entries.first { $0.item.id == id || $0.alias == id } }
+    func entry(for id: String) -> Entry? {
+        let list = entries      // read even when the index is ready, so views keep observing it
+        if lookup == nil {
+            var built: [String: Entry] = [:]
+            for e in list {
+                if built[e.item.id] == nil { built[e.item.id] = e }
+                if let a = e.alias, built[a] == nil { built[a] = e }
+            }
+            lookup = built
+        }
+        return lookup?[id]
+    }
 
     // MARK: Changes
 

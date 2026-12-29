@@ -1,14 +1,21 @@
 import SwiftUI
+import CoreImage
 
 struct DiscoverArt: View {
     let url: URL?
     @State private var image: UIImage?
     var body: some View {
+        // As in `RemoteImage`: art already in memory is there from the first frame, with no hop and no pop-in.
+        let shown = url.flatMap { ImageMemory.get($0, maxPixel: 780) } ?? image
         Color.secondary.opacity(0.15)
             .aspectRatio(16 / 9, contentMode: .fit)
-            .overlay { if let image { Image(uiImage: image).resizable().scaledToFill() } }
+            .overlay { if let shown { Image(uiImage: shown).resizable().scaledToFill() } }
             .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-            .task(id: url) { if let url { image = await ImagePipeline.shared.image(for: url, maxPixel: 780) } }
+            .task(id: url) {
+                guard let url else { return }
+                let loaded = await ImagePipeline.shared.image(for: url, maxPixel: 780)
+                if !Task.isCancelled { image = loaded }
+            }
     }
 }
 
@@ -17,37 +24,72 @@ struct DiscoverPoster: View {
     var pixel: CGFloat = 400
     @State private var image: UIImage?
     var body: some View {
+        let shown = url.flatMap { ImageMemory.get($0, maxPixel: pixel) } ?? image
         Color.secondary.opacity(0.15)
             .aspectRatio(2 / 3, contentMode: .fit)
-            .overlay { if let image { Image(uiImage: image).resizable().scaledToFill() } }
+            .overlay { if let shown { Image(uiImage: shown).resizable().scaledToFill() } }
             .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-            .task(id: url) { if let url { image = await ImagePipeline.shared.image(for: url, maxPixel: pixel) } }
+            .task(id: url) {
+                guard let url else { return }
+                let loaded = await ImagePipeline.shared.image(for: url, maxPixel: pixel)
+                if !Task.isCancelled { image = loaded }
+            }
     }
 }
 
-/// The blurred poster behind Discover. Unlike `DiscoverPoster`, a new picture dissolves in over the old one: the old
-/// one stays up while the next loads, so swiping never cuts or flashes.
+/// The zoomed, blurred poster behind Discover and its peek sheet. A new picture dissolves in over the old one: the
+/// old one stays up while the next loads, so swiping never cuts or flashes.
+///
+/// The blur is baked once into a tiny bitmap. A live `.blur(radius: 70)` over a full-screen layer was filtered again
+/// on every frame the page scrolled, under all of its glass cards.
 struct AmbientPoster: View {
     let url: URL?
+    /// Blur radius in screen points.
+    private static let radius: CGFloat = 70
+    private static let pixels: CGFloat = 144
     @State private var art: (url: URL, image: UIImage)?
+    /// Width before zooming; it decides how strong the baked blur has to be.
+    @State private var width: CGFloat = 0
+    @State private var container: CGFloat = 0
+    /// Three times, or more where the page is so wide that the picture's (now sharp) sides would show.
+    private var zoom: CGFloat { width > 0 ? max(3, (container + 2 * Self.radius) / width) : 3 }
+    private struct Key: Hashable { let url: URL?; let width: CGFloat }
+
     var body: some View {
         Color.secondary.opacity(0.15)
             .aspectRatio(2 / 3, contentMode: .fit)
             .overlay {
                 ZStack {
                     if let art {
-                        Image(uiImage: art.image).resizable().scaledToFill()
+                        Image(uiImage: art.image).resizable().interpolation(.high).scaledToFill()
                             .id(art.url)
                             .transition(.opacity)
                     }
                 }
             }
             .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-            .task(id: url) {
-                guard let url, let image = await ImagePipeline.shared.image(for: url, maxPixel: 400),
-                      !Task.isCancelled else { return }
-                withAnimation(.easeInOut(duration: 0.6)) { art = (url, image) }
+            .onGeometryChange(for: CGFloat.self) { $0.size.width.rounded() } action: { width = $0 }
+            .scaleEffect(zoom)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .onGeometryChange(for: CGFloat.self) { $0.size.width.rounded() } action: { container = $0 }
+            .task(id: Key(url: url, width: width * zoom)) {
+                guard width > 0, let url,
+                      let source = await ImagePipeline.shared.image(for: url, maxPixel: Self.pixels),
+                      let cg = source.cgImage else { return }
+                let sigma = Self.radius * CGFloat(cg.width) / (width * zoom)
+                let baked = await Task.detached(priority: .userInitiated) { Self.blurred(cg, sigma: sigma) }.value
+                guard !Task.isCancelled, let baked else { return }
+                withAnimation(.easeInOut(duration: 0.6)) { art = (url, UIImage(cgImage: baked)) }
             }
+    }
+
+    /// No working colour space, so it blurs in the same (gamma) space the live filter did and looks the same.
+    private nonisolated static let context = CIContext(options: [.workingColorSpace: NSNull()])
+
+    private nonisolated static func blurred(_ image: CGImage, sigma: CGFloat) -> CGImage? {
+        let input = CIImage(cgImage: image)
+        let output = input.clampedToExtent().applyingGaussianBlur(sigma: Double(sigma)).cropped(to: input.extent)
+        return context.createCGImage(output, from: input.extent)
     }
 }
 
@@ -269,7 +311,7 @@ struct DiscoverPeek: View {
             .padding(.bottom, 24)
         }
         .background {
-            Color.clear.overlay { DiscoverPoster(url: ArtworkRotation.shared.url(for: item, role: .poster)).scaleEffect(3).blur(radius: 70).opacity(0.35) }
+            Color.clear.overlay { AmbientPoster(url: ArtworkRotation.shared.url(for: item, role: .poster)).opacity(0.35) }
                 .clipped().ignoresSafeArea()
         }
     }

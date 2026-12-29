@@ -1,10 +1,14 @@
 import Foundation
+import os
 
 /// Native metadata + suggestions via TMDB (free API key, entered in Settings).
 /// Results are mapped to MetaPreview with id "tmdb:<id>"; the IMDb id is resolved lazily
 /// when a title is opened for playback, so lists cost one request, not one per item.
 actor TMDBClient {
     static let shared = TMDBClient()
+    /// Badges already looked up, readable without a hop onto the actor, so a recreated poster draws its badge at once.
+    private static let knownBadges = OSAllocatedUnfairLock(initialState: [String: NetworkBadge]())
+    nonisolated static func knownNetwork(_ id: String) -> NetworkBadge? { knownBadges.withLock { $0[id] } }
     private let session: URLSession = {
         let cfg = URLSessionConfiguration.default
         cfg.urlCache = URLCache(memoryCapacity: 10 << 20, diskCapacity: 50 << 20)
@@ -200,7 +204,10 @@ actor TMDBClient {
     /// Network of a show (cached; shows only). One lookup per title, resolved lazily from visible posters.
     func network(for id: String, type: String) async -> NetworkBadge? {
         guard type == "series" else { return nil }
-        if let hit = networkCache[id] { return hit }
+        if let hit = networkCache[id] {
+            Self.knownBadges.withLock { $0[id] = hit }
+            return hit
+        }
         if networkMisses.contains(id) { return nil }
         guard let tid = try? await tmdbID(for: id, type: type),
               let t: TVNetworks = try? await get("/tv/\(tid)") else { return nil }
@@ -209,6 +216,7 @@ actor TMDBClient {
         }
         let badge = NetworkBadge(name: n.name, logo: n.logoPath.flatMap { URL(string: Self.img + "w92" + $0) })
         networkCache[id] = badge
+        Self.knownBadges.withLock { $0[id] = badge }
         scheduleCachePersist()
         return badge
     }

@@ -35,6 +35,7 @@ struct ExploreView: View {
     /// How much of the leading edge the glass sidebar covers (0 on a phone, or with the flat sidebar).
     @Environment(\.sidebarInset) private var sidebarInset
     @Environment(\.pageActive) private var pageActive
+    @Environment(\.dynamicTypeSize) private var typeSize
     @Namespace private var peekZoom
     @State private var pending: MetaPreview?
 
@@ -155,7 +156,7 @@ struct ExploreView: View {
         // Only the content keeps clear of the sidebar; the backdrop added next runs on beneath the glass.
         .modifier(SidebarStackFrame(width: sidebarInset, bleeds: false, active: pageActive))
         .background {
-            Color.clear.overlay { if let ambient { AmbientPoster(url: ArtworkRotation.shared.url(for: ambient, role: .poster)).scaleEffect(3).blur(radius: 70).opacity(0.35) } }
+            Color.clear.overlay { if let ambient { AmbientPoster(url: ArtworkRotation.shared.url(for: ambient, role: .poster)).opacity(0.35) } }
                 .clipped().ignoresSafeArea().animation(.easeInOut(duration: 0.5), value: ambient?.id)
         }
         .sidebarBleed()
@@ -296,16 +297,25 @@ struct ExploreView: View {
         VStack(alignment: .leading, spacing: 12) {
             Text(title).font(.archivo(.title3, weight: .bold)).padding(.horizontal, 16)
             ScrollView(.horizontal) {
-                HStack(alignment: .top, spacing: 12) {
-                    ForEach(Array(stride(from: 0, to: list.count, by: 3)), id: \.self) { start in
-                        VStack(spacing: 10) { ForEach(list[start..<min(start + 3, list.count)]) { row($0) } }
-                            .containerRelativeFrame(.horizontal) { w, _ in min(w * 0.88, 400) }
-                    }
-                }
-                .scrollTargetLayout().pointerDragScroll()
+                shelfColumns(list)
+                    .scrollTargetLayout().pointerDragScroll()
             }
             .contentMargins(.horizontal, 16, for: .scrollContent)
             .scrollTargetBehavior(.viewAligned).scrollIndicators(.hidden).reportsRowDrag(id: "explore-\(title)")
+        }
+    }
+
+    /// Lazy, so the glass rows off to the side aren't built and blurred until they are swiped to. At large text
+    /// sizes the columns stop being the same height, which only the eager stack measures correctly.
+    @ViewBuilder private func shelfColumns(_ list: [MetaPreview]) -> some View {
+        let columns = ForEach(Array(stride(from: 0, to: list.count, by: 3)), id: \.self) { start in
+            VStack(spacing: 10) { ForEach(list[start..<min(start + 3, list.count)]) { row($0) } }
+                .containerRelativeFrame(.horizontal) { w, _ in min(w * 0.88, 400) }
+        }
+        if typeSize > .xLarge {
+            HStack(alignment: .top, spacing: 12) { columns }
+        } else {
+            LazyHStack(alignment: .top, spacing: 12) { columns }
         }
     }
 

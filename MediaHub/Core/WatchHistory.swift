@@ -52,10 +52,13 @@ final class WatchHistory {
             return true
         }
     }
-    private(set) var entries: [Entry] = []
+    private(set) var entries: [Entry] = [] { didSet { lookup = nil } }
     /// Everything that dropped off `entries` (the list is capped at 30 for Continue Watching) or was removed from it.
     /// Never shown in the UI; the profile statistics read it so no watched title is ever forgotten.
-    private(set) var archive: [Entry] = []
+    private(set) var archive: [Entry] = [] { didSet { lookup = nil } }
+    /// id and alias -> entry, rebuilt on the first lookup after a change. Every poster asks on every redraw, and a
+    /// linear search through both lists added up.
+    @ObservationIgnored private var lookup: [String: Entry]?
     @ObservationIgnored private var profileID = ProfileKeys.activeID
     private var storeKey: String { ProfileKeys.scoped("watch.history", profileID) }
     private var archiveKey: String { ProfileKeys.scoped("watch.archive", profileID) }
@@ -103,7 +106,17 @@ final class WatchHistory {
     }
     var continueWatching: [MetaPreview] { continueEntries.map(\.item) }
     func entry(for id: String) -> Entry? {
-        entries.first { $0.matches(id) } ?? archive.first { $0.matches(id) }
+        // Both lists are read even when the index is ready, so views keep observing them.
+        let live = entries, older = archive
+        if lookup == nil {
+            var built: [String: Entry] = [:]
+            for e in [live, older].joined() {        // first match wins: live before archived
+                if built[e.item.id] == nil { built[e.item.id] = e }
+                if let a = e.alias, built[a] == nil { built[a] = e }
+            }
+            lookup = built
+        }
+        return lookup?[id]
     }
     private func index(of id: String) -> Int? { entries.firstIndex { $0.matches(id) } }
 

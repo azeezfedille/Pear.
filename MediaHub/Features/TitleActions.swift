@@ -120,14 +120,22 @@ struct PosterContextMenu: View {
 /// because a sheet attached inside contextMenu content does not present reliably.
 struct PosterPartyModifier: ViewModifier {
     let item: MetaPreview
-    @State private var showParty = false
-    @State private var showArtwork = false
+    private enum Panel: String, Identifiable {
+        case party, artwork
+        var id: String { rawValue }
+    }
+    /// One sheet modifier for both panels: every poster on screen carries this.
+    @State private var panel: Panel?
 
     func body(content: Content) -> some View {
         content
-            .contextMenu { PosterContextMenu(item: item, onParty: { showParty = true }, onArtwork: { showArtwork = true }) }
-            .sheet(isPresented: $showArtwork) { ArtworkSheet(item: item) }
-            .sheet(isPresented: $showParty) { PartySheet(suggest: item) }
+            .contextMenu { PosterContextMenu(item: item, onParty: { panel = .party }, onArtwork: { panel = .artwork }) }
+            .sheet(item: $panel) { panel in
+                switch panel {
+                case .party: PartySheet(suggest: item)
+                case .artwork: ArtworkSheet(item: item)
+                }
+            }
     }
 }
 

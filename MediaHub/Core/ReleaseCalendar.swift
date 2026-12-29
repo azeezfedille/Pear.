@@ -70,6 +70,14 @@ final class ReleaseCalendar {
         unscheduled.removeAll { !ids.contains($0.id) }
 
         var failed = false
+        // Results are published in small batches: one update per title redrew the whole calendar dozens of times a
+        // second on a big library, right while it was being used.
+        var gathered = releases
+        var published: ContinuousClock.Instant?
+        func publish() {
+            releases = gathered.sorted { ($0.date, $0.item.name) < ($1.date, $1.item.name) }
+            published = .now
+        }
         await withTaskGroup(of: (MetaPreview, [Release]?).self) { group in
             var queue = titles.makeIterator()
             func addNext() {
@@ -82,13 +90,15 @@ final class ReleaseCalendar {
                 if Task.isCancelled || mine != generation { group.cancelAll(); return }
                 addNext()
                 guard let found else { failed = true; continue }
-                var next = releases.filter { $0.item.id != item.id }
-                next += found
-                releases = next.sorted { ($0.date, $0.item.name) < ($1.date, $1.item.name) }
-                unscheduled.removeAll { $0.id == item.id }
+                gathered.removeAll { $0.item.id == item.id }
+                gathered += found
+                // The first dates show at once; after that, a few updates a second.
+                if published.map({ $0.duration(to: .now) > .milliseconds(350) }) ?? !gathered.isEmpty { publish() }
+                if unscheduled.contains(where: { $0.id == item.id }) { unscheduled.removeAll { $0.id == item.id } }
                 if item.type != "series", found.isEmpty, await Self.isUndated(item) { unscheduled.append(item) }
             }
         }
+        if mine == generation { publish() }
         if !Task.isCancelled, mine == generation, !failed { loadedKey = key }
     }
 

@@ -633,6 +633,24 @@ private struct GlassCard: ViewModifier {
     }
 }
 
+// MARK: - Subtitles
+
+/// The only view that reads `model.activeCues`, so a new subtitle line redraws the subtitles and nothing else.
+/// Reading them in `PlayerScreen` would re-evaluate the whole screen, open controls and panels included.
+private struct PlayerSubtitles: View {
+    let model: PlayerModel
+    /// The video is in the Picture in Picture window.
+    let hidden: Bool
+    /// Lifts the text clear of the bottom bar.
+    let controlsShown: Bool
+    let style: SubtitleStyle
+
+    var body: some View {
+        SubtitleOverlay(cues: hidden ? [] : model.activeCues, lift: controlsShown ? 112 : 0, style: style)
+            .animation(.easeInOut(duration: 0.2), value: controlsShown)
+    }
+}
+
 // MARK: - Player screen
 
 struct PlayerScreen: View {
@@ -755,8 +773,7 @@ struct PlayerScreen: View {
                 .onChange(of: videoFit) { _, fit in engine.videoGravity = fit.gravity }
             }
             if pip.isActive { pipPlaceholder }
-            SubtitleOverlay(cues: pip.isActive ? [] : model.activeCues, lift: showControls ? 112 : 0, style: subStyle)
-                .animation(.easeInOut(duration: 0.2), value: showControls)
+            PlayerSubtitles(model: model, hidden: pip.isActive, controlsShown: showControls, style: subStyle)
             PlayerPointerSurface(
                 onTouchTap: { tapBackground() },
                 onClick: { pointerClick() },
@@ -1723,20 +1740,18 @@ struct PlayerScreen: View {
             ? Connectivity.shared.network.name : nil
     }
 
-    /// The add-on filter, then the quality filter.
-    private var visibleSourceGroups: [(Addon, [StreamItem])] {
-        qualityFilter.apply(SourceFilter.apply(sourceGroups, sourceFilter))
-    }
-
     private var sourcesPanel: some View {
-        HStack(spacing: 0) {
+        // Filtered once per redraw: the header, the list and the "nothing matches" note all read these.
+        let picked = SourceFilter.apply(sourceGroups, sourceFilter)      // the add-on filter
+        let shown = qualityFilter.apply(picked)                          // then the quality filter
+        return HStack(spacing: 0) {
             Spacer(minLength: 0)
             VStack(alignment: .leading, spacing: 14) {
                 HStack {
                     Text("Sources").font(.archivo(.title3, weight: .semibold))
                     Spacer()
                     if !sourceGroups.isEmpty {
-                        QualityFilterButton(groups: SourceFilter.apply(sourceGroups, sourceFilter), filter: qualityBinding,
+                        QualityFilterButton(groups: picked, filter: qualityBinding,
                                             networkName: qualityNetworkName, onDark: true)
                     }
                     if sourceGroups.count > 1 {
@@ -1745,7 +1760,9 @@ struct PlayerScreen: View {
                     circleButton("xmark", size: 34, icon: 13) { closeSources() }
                 }
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 18) {
+                    // Rows are built as they scroll into view. Each add-on is a `Section` rather than a stack of its own,
+                    // which would build all of that add-on's rows at once.
+                    LazyVStack(alignment: .leading, spacing: 6) {
                         if loadingSources && sourceGroups.isEmpty {
                             ProgressView().tint(.white).frame(maxWidth: .infinity).padding(.top, 30)
                         }
@@ -1755,24 +1772,15 @@ struct PlayerScreen: View {
                                 Text("Checking more add-ons…").font(.archivo(.footnote)).foregroundStyle(.white.opacity(0.6))
                             }
                             .frame(maxWidth: .infinity)
+                            .padding(.bottom, 12)
                         }
-                        ForEach(visibleSourceGroups, id: \.0.id) { addon, items in
-                            VStack(alignment: .leading, spacing: 6) {
-                                Text(addon.manifest.name.uppercased()).font(.archivo(.caption, weight: .bold)).tracking(1)
-                                    .foregroundStyle(.white.opacity(0.6))
-                                ForEach(items) { s in sourceRow(addon, s) }
-                                if let n = p2pOffCounts[addon.id], n > 0 {
-                                    Label("\(n) torrent source\(n == 1 ? "" : "s") unavailable: P2P is off (Settings → Peer-to-peer)",
-                                          systemImage: "antenna.radiowaves.left.and.right.slash")
-                                        .font(.archivo(.footnote)).foregroundStyle(.white.opacity(0.6))
-                                        .padding(.horizontal, 4)
-                                }
-                            }
+                        ForEach(shown, id: \.0.id) { addon, items in
+                            sourceSection(addon, items, isFirst: addon.id == shown.first?.0.id)
                         }
                         if !loadingSources && sourceGroups.isEmpty {
                             Text("No playable sources found for this title.")
                                 .font(.archivo(.subheadline)).foregroundStyle(.white.opacity(0.7))
-                        } else if !loadingSources && visibleSourceGroups.isEmpty {
+                        } else if !loadingSources && shown.isEmpty {
                             VStack(spacing: 10) {
                                 Text("No sources match the quality filter.")
                                     .font(.archivo(.subheadline)).foregroundStyle(.white.opacity(0.7))
@@ -1791,6 +1799,24 @@ struct PlayerScreen: View {
             .frame(width: 360)
             .modifier(GlassCard(on: glass))
             .padding(.vertical, 10).padding(.trailing, 10)
+        }
+    }
+
+    /// One add-on's heading, rows and P2P note, as separate children of the lazy list.
+    private func sourceSection(_ addon: Addon, _ items: [StreamItem], isFirst: Bool) -> some View {
+        Section {
+            // By position: an add-on can list one link or torrent twice, so `StreamItem.id` can repeat.
+            ForEach(items.indices, id: \.self) { i in sourceRow(addon, items[i]) }
+            if let n = p2pOffCounts[addon.id], n > 0 {
+                Label("\(n) torrent source\(n == 1 ? "" : "s") unavailable: P2P is off (Settings → Peer-to-peer)",
+                      systemImage: "antenna.radiowaves.left.and.right.slash")
+                    .font(.archivo(.footnote)).foregroundStyle(.white.opacity(0.6))
+                    .padding(.horizontal, 4)
+            }
+        } header: {
+            Text(addon.manifest.name.uppercased()).font(.archivo(.caption, weight: .bold)).tracking(1)
+                .foregroundStyle(.white.opacity(0.6))
+                .padding(.top, isFirst ? 0 : 12)                          // the wider gap between add-ons
         }
     }
 

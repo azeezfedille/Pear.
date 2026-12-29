@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 /// A stream's picture size as far as its add-on says (name, description or file name).
 enum StreamResolution: Int, CaseIterable, Identifiable, Sendable {
@@ -28,9 +29,15 @@ enum StreamTraits {
         let hdr: Bool
     }
 
-    private final class Box { let info: Info; init(_ info: Info) { self.info = info } }
-    // Rows ask again on every redraw and a list can hold hundreds of streams, so answers are kept.
-    private static let cache = NSCache<NSString, Box>()
+    /// Holds one stream's answer. Lists are filtered again on every redraw and can run to hundreds of streams, so
+    /// each is read once; copies of a `StreamItem` share the same holder.
+    final class Memo: Sendable {
+        private let stored = OSAllocatedUnfairLock<Info?>(initialState: nil)
+        var info: Info? {
+            get { stored.withLock { $0 } }
+            set { stored.withLock { $0 = newValue } }
+        }
+    }
 
     private static func rx(_ pattern: String) -> NSRegularExpression {
         // Fixed patterns, checked by hand: they can't fail to compile.
@@ -55,14 +62,13 @@ enum StreamTraits {
     }
 
     static func info(for s: StreamItem) -> Info {
+        if let hit = s.traitsMemo.info { return hit }
         let text = describe(s)
-        let cacheKey = text as NSString
-        if let hit = cache.object(forKey: cacheKey) { return hit.info }
         let range = NSRange(text.startIndex..., in: text)
         let resolution = resolutionPatterns.first { $0.1.firstMatch(in: text, range: range) != nil }?.0 ?? .unlabelled
         let hdr = hdrPattern.firstMatch(in: text, range: range) != nil
         let info = Info(resolution: resolution, hdr: hdr)
-        cache.setObject(Box(info), forKey: cacheKey)
+        s.traitsMemo.info = info
         return info
     }
 }

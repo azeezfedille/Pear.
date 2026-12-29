@@ -251,6 +251,11 @@ struct StreamItem: Decodable, Identifiable, Sendable {
     let sources: [String]?  // Torrentio: "tracker:<url>" / "dht:<hash>" entries
     let externalUrl: String?
     let behaviorHints: Hints?
+    /// The quality tags, kept once read (see `StreamTraits`). Not part of what an add-on sends.
+    let traitsMemo = StreamTraits.Memo()
+    private enum CodingKeys: String, CodingKey {
+        case name, title, description, url, infoHash, fileIdx, sources, externalUrl, behaviorHints
+    }
     var id: String { url ?? infoHash ?? externalUrl ?? UUID().uuidString }
     /// Direct link, or a torrent the opt-in P2P engine can start right now (see StreamItem+P2P).
     var isPlayable: Bool { url != nil || canStreamP2P }

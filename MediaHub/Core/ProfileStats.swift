@@ -59,7 +59,7 @@ enum StatKind: String, CaseIterable, Identifiable {
     }
 }
 
-struct StatTitle: Identifiable {
+struct StatTitle: Identifiable, Sendable {
     enum Status { case watching, completed, planned }
     let id: String
     let item: MetaPreview
@@ -71,7 +71,7 @@ struct StatTitle: Identifiable {
     var year: Int? { facts?.year ?? item.year }
 }
 
-struct ProfileStats {
+struct ProfileStats: Sendable {
     enum HoursSource { case tracked, estimated, none }
     struct Share: Identifiable { let id: String; let percent: Double }
     struct DayPart: Identifiable { let id: String; let symbol: String; let range: String; let percent: Double }
@@ -178,20 +178,42 @@ final class ProfileStatsModel {
     private(set) var done = 0
     private(set) var total = 0
     private(set) var loaded = false
+    /// Counts refreshes, so one that has been replaced leaves the progress of its successor alone.
+    @ObservationIgnored private var latest = 0
 
+    /// Reads the stores on the main actor, then merges and counts in the background.
     func refresh(history: WatchHistory, library: LocalLibrary, simkl: SimklStore, log: WatchLog, includeSimkl: Bool = true) async {
+        latest += 1
+        let run = latest
         loading = true
-        defer { loading = false; loaded = true; total = 0; done = 0 }
-        let entries = history.allEntries
-        let drafts = Self.drafts(history: entries, library: library.entries, simkl: simkl, includeSimkl: includeSimkl)
+        total = 0
+        done = 0
+        defer {
+            if run == latest {
+                loading = false; total = 0; done = 0
+                if !Task.isCancelled { loaded = true }
+            }
+        }
+        // A profile that uses its own library doesn't mix Simkl's lists into its statistics.
+        let input = Input(history: history.allEntries, library: library.entries,
+                          simklLists: includeSimkl ? simkl.library : [], episodeCounts: simkl.episodeCounts,
+                          trackedSeconds: log.totalSeconds, trackedDailySeconds: log.averageDailySeconds(),
+                          hourTotals: log.hourTotals)
         var facts = await TitleFactsStore.shared.snapshot()
-        stats = Self.makeStats(drafts: drafts, facts: facts, entries: entries, log: log)
+        let (drafts, first) = await Self.background { [facts] () -> ([Draft], ProfileStats) in
+            let drafts = Self.drafts(input)
+            return (drafts, Self.makeStats(drafts: drafts, facts: facts, input: input))
+        }
+        guard !Task.isCancelled else { return }
+        stats = first
 
         guard TMDBClient.shared.hasKey else { return }
         // Only titles that count need facts; plan-to-watch ones never feed the statistics.
-        let pending = stats.titles.filter { $0.status != .planned && $0.facts == nil }.map(\.item)
+        let pending = first.titles.filter { $0.status != .planned && $0.facts == nil }.map(\.item)
         guard !pending.isEmpty else { return }
         total = pending.count
+        let clock = ContinuousClock()
+        var rebuilt = clock.now
         var i = 0
         while i < pending.count, !Task.isCancelled {
             let chunk = Array(pending[i..<min(i + 4, pending.count)])
@@ -200,15 +222,36 @@ final class ProfileStatsModel {
                 for await (id, f) in group { if let f { facts[id] = f } }
             }
             i += chunk.count
+            guard !Task.isCancelled else { break }
             done = i
-            stats = Self.makeStats(drafts: drafts, facts: facts, entries: entries, log: log)
+            // The counter moves with every chunk; the statistics are rebuilt at most once a second, and at the end.
+            guard i == pending.count || clock.now - rebuilt >= .seconds(1) else { continue }
+            let next = await Self.background { [facts] in Self.makeStats(drafts: drafts, facts: facts, input: input) }
+            guard !Task.isCancelled else { break }
+            stats = next
+            rebuilt = clock.now
         }
         await TitleFactsStore.shared.save()
     }
 
+    private nonisolated static func background<T: Sendable>(_ work: @escaping @Sendable () -> T) async -> T {
+        await Task.detached(priority: .userInitiated, operation: work).value
+    }
+
     // MARK: Merging the sources
 
-    private struct Draft {
+    /// What the statistics are built from, copied out of the stores.
+    private struct Input: Sendable {
+        let history: [WatchHistory.Entry]
+        let library: [LocalLibrary.Entry]
+        let simklLists: [CatalogRow]
+        let episodeCounts: [String: SimklEpisodeCount]
+        let trackedSeconds: Double
+        let trackedDailySeconds: Double?
+        let hourTotals: [Double]
+    }
+
+    private struct Draft: Sendable {
         var item: MetaPreview
         var ids: Set<String>
         var history: WatchHistory.Entry? = nil
@@ -219,39 +262,49 @@ final class ProfileStatsModel {
     }
 
     /// One draft per title, however many sources know it (and whichever id they use: IMDb, TMDB or the saved alias).
-    private static func drafts(history: [WatchHistory.Entry], library: [LocalLibrary.Entry], simkl: SimklStore,
-                               includeSimkl: Bool) -> [Draft] {
+    private nonisolated static func drafts(_ input: Input) -> [Draft] {
+        /// An id or a lowercased name, kept apart for movies and shows.
+        struct Key: Hashable { let type: String; let value: String }
         var out: [Draft] = []
+        var byID: [Key: Int] = [:]              // the earliest draft that has each id
+        var byName: [Key: [Int]] = [:]          // drafts under the name they were created with, earliest first
         func slot(_ item: MetaPreview, extra: [String] = []) -> Int {
             let ids = Set([item.id] + extra)
-            let name = item.name.lowercased()
-            if let i = out.firstIndex(where: { d in
-                d.item.type == item.type && (!d.ids.isDisjoint(with: ids)
-                    || (d.item.name.lowercased() == name && (d.item.year == nil || item.year == nil || d.item.year == item.year)))
-            }) {
+            let name = Key(type: item.type, value: item.name.lowercased())
+            let year = item.year
+            let sameID = ids.compactMap { byID[Key(type: item.type, value: $0)] }.min()
+            let sameName = byName[name]?.first { year == nil || out[$0].item.year == nil || out[$0].item.year == year }
+            let i: Int
+            if let found = [sameID, sameName].compactMap({ $0 }).min() {
+                i = found
                 out[i].ids.formUnion(ids)
-                return i
+            } else {
+                i = out.count
+                out.append(Draft(item: item, ids: ids))
+                byName[name, default: []].append(i)
             }
-            out.append(Draft(item: item, ids: ids))
-            return out.count - 1
+            for id in ids {
+                let key = Key(type: item.type, value: id)
+                byID[key] = min(byID[key] ?? i, i)
+            }
+            return i
         }
-        for e in history {
+        for e in input.history {
             let i = slot(e.item)
             if let h = out[i].history, h.updated >= e.updated { continue }
             out[i].history = e
         }
-        for e in library {
+        for e in input.library {
             let i = slot(e.item, extra: e.alias.map { [$0] } ?? [])
             if out[i].local != .watched { out[i].local = e.status }
             out[i].added = e.added
         }
-        // A profile that uses its own library doesn't mix Simkl's lists into its statistics.
-        for row in (includeSimkl ? simkl.library : []) where row.id.hasPrefix("simkl-") {
+        for row in input.simklLists where row.id.hasPrefix("simkl-") {
             let status = String(row.id.dropFirst("simkl-".count))
             for item in row.items {
                 let i = slot(item)
                 out[i].simkl = status
-                out[i].count = simkl.episodeCounts[item.id]
+                out[i].count = input.episodeCounts[item.id]
             }
         }
         return out
@@ -260,7 +313,7 @@ final class ProfileStatsModel {
     // MARK: Counting
 
     /// Episodes covered by "watched through Season s, episode e" (the app's marker means everything up to there).
-    private static func through(season s: Int, episode e: Int, facts f: TitleFacts?) -> Int {
+    private nonisolated static func through(season s: Int, episode e: Int, facts f: TitleFacts?) -> Int {
         guard s >= 1, e >= 0 else { return 0 }
         var n = 0
         if let f, !f.seasons.isEmpty {
@@ -274,13 +327,13 @@ final class ProfileStatsModel {
         return max(n, 0)
     }
 
-    private static func runtime(_ f: TitleFacts?, series: Bool) -> Double {
+    private nonisolated static func runtime(_ f: TitleFacts?, series: Bool) -> Double {
         if let r = f?.runtime, r > 0 { return Double(r) }
         if series { return (f?.genres.contains("Animation") ?? false) ? 24 : 42 }
         return 105
     }
 
-    private static func build(_ drafts: [Draft], facts: [String: TitleFacts]) -> [StatTitle] {
+    private nonisolated static func build(_ drafts: [Draft], facts: [String: TitleFacts]) -> [StatTitle] {
         var out: [StatTitle] = []
         for d in drafts {
             let f = facts[d.item.id] ?? d.ids.compactMap { facts[$0] }.first
@@ -330,19 +383,19 @@ final class ProfileStatsModel {
         return out
     }
 
-    private static func makeStats(drafts: [Draft], facts: [String: TitleFacts], entries: [WatchHistory.Entry], log: WatchLog) -> ProfileStats {
+    private nonisolated static func makeStats(drafts: [Draft], facts: [String: TitleFacts], input: Input) -> ProfileStats {
         var s = ProfileStats()
         s.titles = build(drafts, facts: facts)
-        s.trackedSeconds = log.totalSeconds
-        s.trackedDailySeconds = log.averageDailySeconds()
-        let tracked = log.hourTotals
+        s.trackedSeconds = input.trackedSeconds
+        s.trackedDailySeconds = input.trackedDailySeconds
+        let tracked = input.hourTotals
         if tracked.reduce(0, +) >= 1800 {
             s.hourSeconds = tracked
             s.hoursSource = .tracked
         } else {
             // Not enough playback logged yet: use when each title was last watched, one vote per title.
             var est = Array(repeating: 0.0, count: 24)
-            for e in entries { est[Calendar.current.component(.hour, from: e.updated)] += 1 }
+            for e in input.history { est[Calendar.current.component(.hour, from: e.updated)] += 1 }
             if est.reduce(0, +) > 0 { s.hourSeconds = est; s.hoursSource = .estimated }
         }
         s.earliest = drafts.compactMap { [$0.history?.updated, $0.added].compactMap { $0 }.min() }.min()

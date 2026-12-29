@@ -78,6 +78,114 @@ private struct LibraryCache: Codable {
     var entries: [Entry]
 }
 
+private func decodeSimkl<T: Decodable>(_ d: Data) throws -> T {
+    let dec = JSONDecoder(); dec.keyDecodingStrategy = .convertFromSnakeCase
+    return try dec.decode(T.self, from: d)
+}
+
+/// What the app shows from a Simkl library, finished and ready to publish.
+private struct SimklLists: Sendable {
+    let rows: [CatalogRow]
+    let counts: [String: SimklEpisodeCount]
+}
+
+/// Owns the cached library and does the slow work on it away from the main thread: reading, decoding, merging,
+/// sorting and saving. Calls run one at a time, so the file is never read and written at once.
+///
+/// Every call names the `session` it belongs to. Disconnecting starts a new one, which drops what is held here
+/// and turns away work still arriving for the old account.
+private actor SimklLibraryWorker {
+    static var fileURL: URL {
+        FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("simkl-library.json")
+    }
+    private var session = 0
+    private var cache: LibraryCache?
+    private var fileRead = false
+
+    /// False for work from an earlier session, which must neither read nor write.
+    private func enter(_ s: Int) -> Bool {
+        if s > session {
+            session = s
+            cache = nil
+            fileRead = true
+            try? FileManager.default.removeItem(at: Self.fileURL)
+        }
+        return s == session
+    }
+
+    private func saved() -> LibraryCache? {
+        if !fileRead {
+            fileRead = true
+            cache = (try? Data(contentsOf: Self.fileURL)).flatMap { try? JSONDecoder().decode(LibraryCache.self, from: $0) }
+        }
+        return cache
+    }
+
+    func clear(session: Int) { _ = enter(session) }
+
+    /// The stamps the cached library is current as of.
+    func stamps(session: Int) -> (activity: String, removed: String)? {
+        guard enter(session), let c = saved() else { return nil }
+        return (c.activity, c.removed)
+    }
+
+    func cachedLists(session: Int) -> SimklLists? {
+        guard enter(session), let c = saved() else { return nil }
+        return Self.lists(c.entries)
+    }
+
+    /// Folds a "changed since" response into the cache. nil = it couldn't be used, so download everything.
+    func merge(delta data: Data, activity: String, session: Int) -> SimklLists? {
+        guard enter(session), let c = saved(), let delta: AllItems = try? decodeSimkl(data) else { return nil }
+        var byKey = Dictionary(c.entries.compactMap { e in e.key.map { ($0, e) } }, uniquingKeysWith: { _, n in n })
+        for e in delta.movies + delta.shows + delta.anime { if let k = e.key { byKey[k] = e } }
+        return keep(Array(byKey.values), activity: activity, removed: c.removed)
+    }
+
+    /// Takes a full download in place of the cache.
+    func replace(with data: Data, activity: String, removed: String, session: Int) throws -> SimklLists? {
+        guard enter(session) else { return nil }
+        let all: AllItems = try decodeSimkl(data)
+        return keep(all.movies + all.shows + all.anime, activity: activity, removed: removed)
+    }
+
+    /// Saves the entries (unless Simkl gave no stamp to file them under) and builds the lists.
+    private func keep(_ entries: [Entry], activity: String, removed: String) -> SimklLists {
+        if !activity.isEmpty {
+            let c = LibraryCache(activity: activity, removed: removed, entries: entries)
+            cache = c
+            fileRead = true
+            if let d = try? JSONEncoder().encode(c) { try? d.write(to: Self.fileURL, options: .atomic) }
+        }
+        return Self.lists(entries)
+    }
+
+    private static func lists(_ entries: [Entry]) -> SimklLists {
+        func items(_ status: String) -> [MetaPreview] {
+            entries.filter { $0.status == status }.sorted { $0.activity > $1.activity }.compactMap { e in
+                guard let m = e.movie ?? e.show,
+                      let id = m.ids.imdb ?? m.ids.tmdb.map({ "tmdb:\($0)" }) else { return nil }
+                return MetaPreview(id: id, type: e.movie != nil ? "movie" : "series", name: m.title,
+                    poster: m.poster.map { "https://simkl.in/posters/\($0)_m.jpg" }, background: nil,
+                    logo: nil, description: nil, releaseInfo: m.year.map(String.init))
+            }
+        }
+        var counts: [String: SimklEpisodeCount] = [:]
+        for e in entries {
+            guard let m = e.show, let id = m.ids.imdb ?? m.ids.tmdb.map({ "tmdb:\($0)" }) else { continue }
+            counts[id] = SimklEpisodeCount(watched: e.watchedEpisodesCount ?? 0, total: e.totalEpisodesCount ?? 0)
+        }
+        let sections: [(String, String, String)] = [("watching", "Watching", "eye.fill"),
+                                                    ("plantowatch", "Plan to Watch", "bookmark.fill"),
+                                                    ("completed", "Completed", "checkmark.circle.fill")]
+        let rows: [CatalogRow] = sections.compactMap { s, t, sym in
+            let i = items(s)
+            return i.isEmpty ? nil : CatalogRow(id: "simkl-\(s)", title: t, items: i, symbol: sym)
+        }
+        return SimklLists(rows: rows, counts: counts)
+    }
+}
+
 private enum SimklError: LocalizedError {
     case http(Int, String)
     case message(String)
@@ -131,7 +239,11 @@ final class SimklStore {
     private(set) var syncError: String?
     @ObservationIgnored private var lastSync: Date?
     @ObservationIgnored private var rateLimitedUntil: Date?
-    @ObservationIgnored private var cache: LibraryCache?
+    private let worker = SimklLibraryWorker()
+    /// Goes up on disconnect (see `SimklLibraryWorker`).
+    @ObservationIgnored private var session = 0
+    /// Set while the cached library is being read at launch.
+    @ObservationIgnored private var cacheLoad: Task<Void, Never>?
     @ObservationIgnored private var loginTask: Task<Void, Never>?
     @ObservationIgnored private var refreshToken: String? = Keychain.get("simkl.refresh")
     @ObservationIgnored private var tokenExpiry: Date? = UserDefaults.standard.object(forKey: "simkl.tokenExpiry") as? Date
@@ -141,7 +253,14 @@ final class SimklStore {
     private static let expiryKey = "simkl.tokenExpiry"
 
     init() {
-        if token != nil, let c = Self.loadCache() { cache = c; apply(c.entries) }   // Library shows instantly at launch
+        if token != nil {                       // the saved library shows as soon as it has been read, without holding up launch
+            cacheLoad = Task {
+                publish(await worker.cachedLists(session: 0), session: 0)
+                cacheLoad = nil
+            }
+        } else {
+            session = 1                         // a file left without a login is no one's: its first use discards it
+        }
         if token != nil { Task { await refreshAccount() } }
     }
 
@@ -216,6 +335,11 @@ final class SimklStore {
     }
 
     private func send<T: Decodable>(_ r: URLRequest) async throws -> T {
+        let d = try await fetch(r)
+        return try decodeSimkl(d)
+    }
+
+    private func fetch(_ r: URLRequest) async throws -> Data {
         let (d, resp) = try await URLSession.shared.data(for: r)
         let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
         if code == 429 {
@@ -224,8 +348,7 @@ final class SimklStore {
             rateLimitedUntil = Date().addingTimeInterval(min(max(wait, 30), 600))
         }
         guard code == 200 else { throw SimklError.http(code, Self.snippet(d)) }
-        let dec = JSONDecoder(); dec.keyDecodingStrategy = .convertFromSnakeCase
-        return try dec.decode(T.self, from: d)
+        return d
     }
 
     /// OAuth endpoints take a form-encoded body and no Authorization header.
@@ -246,11 +369,16 @@ final class SimklStore {
 
     /// Authenticated call: refreshes a token that is about to expire first, and on a 401 refreshes once and retries.
     private func sendAuthed<T: Decodable>(_ make: () -> URLRequest) async throws -> T {
+        let d = try await fetchAuthed(make)
+        return try decodeSimkl(d)
+    }
+
+    private func fetchAuthed(_ make: () -> URLRequest) async throws -> Data {
         await refreshIfNeeded()
-        do { return try await send(make()) }
+        do { return try await fetch(make()) }
         catch SimklError.http(let code, let body) where code == 401 {
             guard await refreshIfNeeded(force: true) else { throw SimklError.http(code, body) }
-            return try await send(make())
+            return try await fetch(make())
         }
     }
 
@@ -445,22 +573,19 @@ final class SimklStore {
         UserDefaults.standard.removeObject(forKey: Self.tokenClientKey)
         account = nil; accountFetched = false
         UserDefaults.standard.removeObject(forKey: Self.accountKey)
-        cache = nil; lastSync = nil
-        try? FileManager.default.removeItem(at: Self.cacheURL)
+        lastSync = nil
+        session += 1
+        try? FileManager.default.removeItem(at: SimklLibraryWorker.fileURL)      // now, in case the app quits
+        let ended = session
+        Task { await worker.clear(session: ended) }           // and after any save that was already under way
     }
 
     // MARK: Library
 
-    private static var cacheURL: URL {
-        FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("simkl-library.json")
-    }
-    private static func loadCache() -> LibraryCache? {
-        guard let d = try? Data(contentsOf: cacheURL) else { return nil }
-        return try? JSONDecoder().decode(LibraryCache.self, from: d)
-    }
-    private func saveCache() {
-        guard let c = cache, let d = try? JSONEncoder().encode(c) else { return }
-        try? d.write(to: Self.cacheURL, options: .atomic)
+    private func publish(_ lists: SimklLists?, session: Int) {
+        guard let lists, session == self.session else { return }
+        library = lists.rows
+        episodeCounts = lists.counts
     }
 
     /// Simkl's guidelines: ask `/sync/activities` first, download only what changed, never poll, back off on 429.
@@ -468,65 +593,43 @@ final class SimklStore {
     /// Callers throttle this to once per 15 minutes (foreground / pull-to-refresh); "Sync now" bypasses the throttle.
     func sync(force: Bool = false) async {
         guard isConnected, !isSyncing else { return }
+        isSyncing = true; defer { isSyncing = false }
+        let session = self.session
+        // Callers read `library` as soon as this returns, so the saved one has to be in place first.
+        if let cacheLoad { await cacheLoad.value }
         if let until = rateLimitedUntil, until > .now { return }
         if !force, let l = lastSync, Date().timeIntervalSince(l) < 900 { return }
-        isSyncing = true; defer { isSyncing = false }
         do {
             let act: Activities = try await sendAuthed { request("/sync/activities") }
             let stamp = act.all ?? "", removed = act.removedSignature
-            if !stamp.isEmpty, let c = cache, c.activity == stamp {
-                if library.isEmpty && !c.entries.isEmpty { apply(c.entries) }
+            let held = await worker.stamps(session: session)
+            if !stamp.isEmpty, held?.activity == stamp {
+                if library.isEmpty { publish(await worker.cachedLists(session: session), session: session) }
+                guard session == self.session else { return }
                 syncError = nil; lastSync = .now
                 return
             }
-            var merged: [Entry]?
-            if !stamp.isEmpty, let c = cache, c.removed == removed,
-               let delta: AllItems = try? await sendAuthed({ request("/sync/all-items/", query: ["date_from": c.activity]) }) {
-                var byKey = Dictionary(c.entries.compactMap { e in e.key.map { ($0, e) } }, uniquingKeysWith: { _, n in n })
-                for e in delta.movies + delta.shows + delta.anime { if let k = e.key { byKey[k] = e } }
-                merged = Array(byKey.values)
+            var lists: SimklLists?
+            if !stamp.isEmpty, let held, held.removed == removed,
+               let delta = try? await fetchAuthed({ request("/sync/all-items/", query: ["date_from": held.activity]) }) {
+                lists = await worker.merge(delta: delta, activity: stamp, session: session)
             }
-            if merged == nil {
+            if lists == nil {
                 if let until = rateLimitedUntil, until > .now { throw SimklError.http(429, "") }
-                let all: AllItems = try await sendAuthed { request("/sync/all-items/") }
-                merged = all.movies + all.shows + all.anime
+                let all = try await fetchAuthed { request("/sync/all-items/") }
+                lists = try await worker.replace(with: all, activity: stamp, removed: removed, session: session)
             }
-            let entries = merged ?? []
-            if !stamp.isEmpty { cache = LibraryCache(activity: stamp, removed: removed, entries: entries); saveCache() }
+            guard session == self.session else { return }
             syncError = nil
             lastSync = .now
-            apply(entries)
+            publish(lists, session: session)
         } catch {
+            guard session == self.session else { return }
             if case SimklError.http(let c, _) = error, c == 401 || c == 403 {
                 syncError = "Simkl rejected the saved login. Disconnect and connect again."
             } else if case SimklError.http(let c, _) = error, c == 429 {
                 syncError = "Simkl asked the app to slow down. It will try again shortly."
             } else { syncError = error.localizedDescription }
-        }
-    }
-
-    private func apply(_ entries: [Entry]) {
-        func items(_ status: String) -> [MetaPreview] {
-            entries.filter { $0.status == status }.sorted { $0.activity > $1.activity }.compactMap { e in
-                guard let m = e.movie ?? e.show,
-                      let id = m.ids.imdb ?? m.ids.tmdb.map({ "tmdb:\($0)" }) else { return nil }
-                return MetaPreview(id: id, type: e.movie != nil ? "movie" : "series", name: m.title,
-                    poster: m.poster.map { "https://simkl.in/posters/\($0)_m.jpg" }, background: nil,
-                    logo: nil, description: nil, releaseInfo: m.year.map(String.init))
-            }
-        }
-        var counts: [String: SimklEpisodeCount] = [:]
-        for e in entries {
-            guard let m = e.show, let id = m.ids.imdb ?? m.ids.tmdb.map({ "tmdb:\($0)" }) else { continue }
-            counts[id] = SimklEpisodeCount(watched: e.watchedEpisodesCount ?? 0, total: e.totalEpisodesCount ?? 0)
-        }
-        episodeCounts = counts
-        let sections: [(String, String, String)] = [("watching", "Watching", "eye.fill"),
-                                                    ("plantowatch", "Plan to Watch", "bookmark.fill"),
-                                                    ("completed", "Completed", "checkmark.circle.fill")]
-        library = sections.compactMap { s, t, sym in
-            let i = items(s)
-            return i.isEmpty ? nil : CatalogRow(id: "simkl-\(s)", title: t, items: i, symbol: sym)
         }
     }
 
